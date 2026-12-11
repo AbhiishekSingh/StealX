@@ -1,0 +1,98 @@
+import "@fontsource/bricolage-grotesque/600";
+import "@fontsource/bricolage-grotesque/700";
+import "@fontsource/bricolage-grotesque/800";
+import "@fontsource/instrument-sans/400";
+import "@fontsource/instrument-sans/500";
+import "@fontsource/instrument-sans/600";
+import "@fontsource/instrument-sans/700";
+import "./styles.css";
+import "./admin/admin.css";
+
+import { StrictMode, type ReactNode } from "react";
+import { createRoot } from "react-dom/client";
+import { BrowserRouter, Link, Navigate, Route, Routes } from "react-router-dom";
+
+import { AuthLayout } from "./components/ui";
+import { AuthProvider, useAuth } from "./lib/auth";
+import CompanyLogin from "./pages/CompanyLogin";
+import Home from "./pages/Home";
+import Invite from "./pages/Invite";
+import { ForgotPassword, ResetPassword } from "./pages/Password";
+import StaffLogin from "./pages/StaffLogin";
+import AdminShell from "./admin/AdminShell";
+import Dashboard from "./admin/pages/Dashboard";
+import { Signups, Documents } from "./admin/pages/Onboarding";
+import { Companies, CompanyPage } from "./admin/pages/Companies";
+import { Users, UserPage, TeamPage } from "./admin/pages/People";
+import Access from "./admin/pages/Access";
+import { Settings, Masters } from "./admin/pages/Config";
+import { Stock, Products, Requirements } from "./admin/pages/Market";
+import { Deals, Orders, Disputes, Commission } from "./admin/pages/Trade";
+import { Reports, Audit } from "./admin/pages/Insight";
+import { Notifications, ViewAs, Privacy, Health } from "./admin/pages/Support";
+import CompanyTeam from "./pages/CompanyTeam";
+import CompanySettings from "./pages/CompanySettings";
+import { SupportViewStart } from "./pages/SupportView";
+
+function Private({ children }: { children: ReactNode }) {
+  const { user, loading } = useAuth();
+  if (loading) return <div className="center">Loading…</div>;
+  return user ? <>{children}</> : <Navigate to="/login" replace />;
+}
+
+function AdminOnly({ children }: { children: ReactNode }) {
+  const { user, loading } = useAuth();
+  if (loading) return <div className="center">Loading…</div>;
+  if (!user) return <Navigate to="/admin/login" replace />;
+  if (user.org.type !== "platform") return <Navigate to="/home" replace />;
+  return <AdminShell>{children}</AdminShell>;
+}
+
+const ADMIN_ROUTES: [string, ReactNode][] = [
+  ["", <Dashboard />], ["signups", <Signups />], ["documents", <Documents />], ["orgs", <Companies />], ["orgs/:id", <CompanyPage />],
+  ["users", <Users />], ["users/:id", <UserPage />], ["team", <TeamPage />], ["access", <Access />], ["settings", <Settings />],
+  ["masters", <Masters />], ["stock", <Stock />], ["products", <Products />], ["requirements", <Requirements />], ["deals", <Deals />],
+  ["orders", <Orders />], ["disputes", <Disputes />], ["commission", <Commission />], ["reports", <Reports />], ["audit", <Audit />],
+  ["notifications", <Notifications />], ["view-as", <ViewAs />], ["privacy", <Privacy />], ["health", <Health />],
+];
+
+function GuestOnly({ children }: { children: ReactNode }) {
+  const { user, loading } = useAuth();
+  if (loading) return <div className="center">Loading…</div>;
+  return user ? <Navigate to="/home" replace /> : <>{children}</>;
+}
+
+function SignupSoon() {
+  return (
+    <AuthLayout headline="Register your company." foot={<Link to="/login">Back to sign in</Link>}>
+      <h2>Coming soon</h2>
+      <Link to="/login" className="btn btn-quiet">Back to sign in</Link>
+    </AuthLayout>
+  );
+}
+
+createRoot(document.getElementById("root")!).render(
+  <StrictMode>
+    <div className="fx-bg" aria-hidden="true"><i /><b /></div>
+    <BrowserRouter>
+      <AuthProvider>
+        <Routes>
+          <Route path="/" element={<Navigate to="/home" replace />} />
+          <Route path="/login" element={<GuestOnly><CompanyLogin /></GuestOnly>} />
+          <Route path="/admin/login" element={<GuestOnly><StaffLogin kind="admin" /></GuestOnly>} />
+          <Route path="/nbfc/login" element={<GuestOnly><StaffLogin kind="nbfc" /></GuestOnly>} />
+          <Route path="/invite/:token" element={<Invite />} />
+          <Route path="/forgot-password" element={<GuestOnly><ForgotPassword /></GuestOnly>} />
+          <Route path="/reset-password/:token" element={<ResetPassword />} />
+          <Route path="/signup" element={<SignupSoon />} />
+          <Route path="/home" element={<Private><Home /></Private>} />
+          <Route path="/team" element={<Private><CompanyTeam /></Private>} />
+          <Route path="/settings" element={<Private><CompanySettings /></Private>} />
+          <Route path="/support-view" element={<SupportViewStart />} />
+          {ADMIN_ROUTES.map(([path, el]) => <Route key={path} path={`/admin${path ? "/" + path : ""}`} element={<AdminOnly>{el}</AdminOnly>} />)}
+          <Route path="*" element={<Navigate to="/home" replace />} />
+        </Routes>
+      </AuthProvider>
+    </BrowserRouter>
+  </StrictMode>,
+);
