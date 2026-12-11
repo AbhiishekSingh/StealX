@@ -1,0 +1,23 @@
+# /etc/systemd/system/steelx-api.service
+[Unit]
+Description=Steel Exchange API (FastAPI)
+After=network.target postgresql.service
+Wants=postgresql.service
+
+[Service]
+User=steelx
+Group=steelx
+WorkingDirectory=/var/www/steelx/StealX/steelx-api
+EnvironmentFile=/var/www/steelx/StealX/steelx-api/.env
+ExecStart=/var/www/steelx/StealX/steelx-api/.venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 7130 --workers 2 --proxy-headers --forwarded-allow-ips 127.0.0.1
+Restart=always
+RestartSec=3
+# Hardening: the app only needs its code, its storage folder and the network.
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectHome=true
+ReadWritePaths=/var/lib/steelx
+
+[Install]
+WantedBy=multi-user.target

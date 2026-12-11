@@ -365,3 +365,14 @@ def test_dev_shortcuts_refused_in_production():
     strong = Settings(env="production", otp_dev_mode=False, dev_tools=False, cookie_secure=True,
                       jwt_secret="x" * 48, data_key="YWJjZGVmZ2hpamtsbW5vcHFyc3R1dnd4eXoxMjM0NTY=")
     enforce_safe_settings(strong)  # does not raise
+
+
+def test_create_admin_command_invites_a_super_admin(client, capsys):
+    from app import create_admin
+    assert create_admin.main(["--name", "First Admin", "--email", "First.Admin@Example.com"]) == 0
+    out = capsys.readouterr().out
+    token = out.strip().splitlines()[2].strip().rsplit("/", 1)[1]
+    r = client.get(f"/api/v1/auth/invite/{token}")
+    assert r.status_code == 200, r.text
+    assert create_admin.main(["--name", "Again", "--email", "first.admin@example.com"]) == 1   # no duplicates
+    assert create_admin.main(["--name", "X", "--email", "not-an-email"]) == 2

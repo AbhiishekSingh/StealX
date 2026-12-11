@@ -1,9 +1,125 @@
-__pycache__/
-*.pyc
-.env
-.venv/
-.pytest_cache/
+# ============================================================
+# Steel Exchange (SteelX): root .gitignore
+# Repository layout:
+#   steelx-api/   FastAPI + PostgreSQL backend
+#   steelx-web/   React + Vite frontend
+# ============================================================
 
+# ---------- Secrets and environment (never commit) ----------
+# Real settings: DB password, JWT secret, data encryption key, provider keys
+.env
+.env.*
+!.env.example
+# The frontend's mode files hold only VITE_TEST_MODE flags and are needed to build
+!steelx-web/.env.development
+!steelx-web/.env.production
+!steelx-web/.env.testing
+# Private keys, certificates and credential files
+*.pem
+*.key
+*.p12
+*.pfx
+*.crt
+*.csr
+id_rsa*
+*.keystore
+credentials*.json
+service-account*.json
+secrets/
+.secrets/
+
+# ---------- Uploaded files (company legal documents: GST, PAN, bank) ----------
+# Local storage only; production uses the private S3 bucket
+steelx-api/storage/
+storage/
+uploads/
+
+# ---------- Database dumps and backups ----------
+*.sql
+*.sql.gz
+*.dump
+*.backup
+*.bak
+*.sqlite
+*.sqlite3
+*.db
+
+# ---------- Python (backend) ----------
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.venv/
+venv/
+env/
+ENV/
+.python-version
+*.egg-info/
+.eggs/
+build/
+pip-wheel-metadata/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+.coverage.*
+htmlcov/
+coverage.xml
+.tox/
+celerybeat-schedule
+celerybeat.pid
+
+# ---------- Node / Vite (frontend) ----------
 node_modules/
 dist/
-.env.local
+dist-ssr/
+*.tsbuildinfo
+.vite/
+.eslintcache
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+.pnpm-store/
+
+# ---------- Test output and screenshots ----------
+playwright-report/
+test-results/
+shots/
+*.gif
+
+# ---------- Logs and runtime files ----------
+*.log
+logs/
+*.pid
+*.seed
+*.tmp
+tmp/
+temp/
+
+# ---------- Archives (deliverable zips are not source) ----------
+*.zip
+*.tar
+*.tar.gz
+*.rar
+*.7z
+
+# ---------- Editors and operating systems ----------
+.vscode/*
+!.vscode/extensions.json
+.idea/
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db
+desktop.ini
+ehthumbs.db
+$RECYCLE.BIN/
+
+# ---------- Deployment / infrastructure state ----------
+.terraform/
+*.tfstate
+*.tfstate.*
+.terraform.lock.hcl
+docker-compose.override.yml
