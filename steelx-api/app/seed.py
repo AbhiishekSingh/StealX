@@ -39,19 +39,32 @@ DEMO_PASSWORD = "SteelX@Demo2026"
 
 
 def sync_catalogue(db: Session) -> None:
+    """Bring the permission catalogue and system roles up to date.
+
+    New roles get their full default rights. Existing roles keep the admins' edits; they only
+    receive the defaults for permission codes that are new in this release (nobody can have
+    removed a right that didn't exist yet).
+    """
+    new_codes = set()
     for code, (desc, cat, risk) in PERMISSIONS.items():
-        p = db.get(Permission, code) or Permission(code=code)
+        p = db.get(Permission, code)
+        if p is None:
+            p = Permission(code=code)
+            new_codes.add(code)
         p.description, p.category, p.risk = desc, cat, PermissionRisk(risk)
         db.add(p)
     db.flush()
     for code, (name, org_type, channel, perms) in ROLES.items():
         role = db.execute(select(Role).where(Role.code == code)).scalar()
-        if role is None:  # only new roles are seeded; existing ones keep the admins' edits
+        if role is None:
             role = Role(code=code, name=name, org_type=OrgType(org_type), is_system=True, login_channel=channel)
             db.add(role)
             db.flush()
-            for perm, (scope, level) in perms.items():
-                db.add(RolePermission(role_id=role.id, permission_code=perm, scope=Scope(scope), level=level))
+            grant = perms
+        else:
+            grant = {k: v for k, v in perms.items() if k in new_codes}
+        for perm, (scope, level) in grant.items():
+            db.add(RolePermission(role_id=role.id, permission_code=perm, scope=Scope(scope), level=level))
     audit.record(db, "system.seed_catalogue", actor_type=ActorType.system_job,
                  meta={"permissions": len(PERMISSIONS), "roles": len(ROLES)})
 

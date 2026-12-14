@@ -417,7 +417,7 @@ a.btn { text-decoration: none; }
 .dropzone.has .dz-i { background: var(--good-bg); color: var(--good); }
 .dropzone b { font-weight: 500; font-size: 14px; display: block; }
 .dropzone small { color: var(--chalk-3); font-size: 12.5px; }
-.toggle { position: relative; width: 36px; height: 20px; flex: none; }
+.toggle { display: inline-block; vertical-align: middle; position: relative; width: 36px; height: 20px; flex: none; }
 .toggle input { opacity: 0; width: 0; height: 0; position: absolute; }
 .toggle span { position: absolute; inset: 0; background: var(--s4); border-radius: 999px; transition: background .15s; cursor: pointer; }
 .toggle span::after { content: ""; position: absolute; left: 3px; top: 3px; width: 14px; height: 14px; border-radius: 50%; background: var(--chalk-2); transition: transform .15s var(--ease), background .15s; }

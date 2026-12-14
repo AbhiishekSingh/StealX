@@ -103,3 +103,16 @@ export type User = {
 };
 export type SessionInfo = { user: User; session: { id: string; idle_expires_at: string; absolute_expires_at: string } };
 export type Perm = { code: string; scope: string };
+
+/** Multipart upload (dispatch photos, dispute evidence). Same CSRF and refresh rules as api(). */
+export async function upload<T>(path: string, form: FormData): Promise<T> {
+  const send = () => fetch(path, { method: "POST", credentials: "same-origin", body: form, headers: { "X-Client": "web", "X-CSRF-Token": cookie("sx_csrf") } });
+  let r: Response;
+  try {
+    r = await send();
+    if (r.status === 401 && (await tryRefresh())) r = await send();
+  } catch {
+    throw new ApiError(0, { code: "offline", message: "Can't reach Steel Exchange. Check your internet connection." });
+  }
+  return parse<T>(r);
+}

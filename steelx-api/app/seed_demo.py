@@ -99,12 +99,19 @@ ITEMS = [  # code, name, category, product, grade, size, form, base rate ₹/MT
     ("channel_100", "MS Channel 100×50", "structural", "MS Channel", "E250", "100×50", "Channel", 58600),
     ("erw_2in", "ERW Pipe 2 inch", "pipes", "ERW Pipe", "IS 1239", "2 inch, 3.2 mm", "Pipe", 64500),
 ]
+MANUFACTURERS = [  # code, name, short name
+    ("jsw", "JSW Steel", "JSW"), ("tata", "Tata Steel", "Tata"), ("sail", "Steel Authority of India", "SAIL"),
+    ("amns", "ArcelorMittal Nippon Steel India", "AM/NS"), ("jspl", "Jindal Steel & Power", "JSPL"),
+    ("rinl", "Rashtriya Ispat Nigam (Vizag Steel)", "Vizag"), ("kamdhenu", "Kamdhenu", "Kamdhenu"),
+    ("local", "Other / secondary mill", "Other"),
+]
 REASONS = {
     "signup_rejection": ["GSTIN cancelled or not found", "Name doesn't match GST records", "Duplicate company", "Documents unreadable", "Not a steel business"],
     "document_rejection": ["Unreadable document", "Name mismatch", "Expired document", "Wrong document type", "Incomplete pages"],
     "dispute_type": ["Partial quantity", "Damaged goods", "Wrong item or grade", "Late delivery", "Other"],
     "cancellation": ["Buyer requirement changed", "Stock no longer available", "Price disagreement", "Credit not available"],
     "deal_rejection": ["Price too low", "Quantity not available", "Delivery terms not acceptable", "Buyer credit concern"],
+    "product_rejection": ["Rate looks wrong", "Quantity not confirmed", "Wrong brand or item", "Not stocked at this warehouse"],
 }
 BUSINESS_TYPES = ["Proprietorship", "Partnership", "LLP", "Private limited", "Public limited"]
 STATES = [("27", "Maharashtra"), ("24", "Gujarat"), ("29", "Karnataka"), ("19", "West Bengal"), ("33", "Tamil Nadu"),
@@ -140,6 +147,8 @@ def seed_masters(db: Session, by=None) -> dict:
     for i, (code, name, cat, prod, grade, size, form, _) in enumerate(ITEMS):
         items[code] = _master(db, "item", code, name, {"category": cat, "product": prod, "grade": grade, "size": size,
                                                        "form": form, "unit": "MT"}, i, by)
+    for i, (code, name, short) in enumerate(MANUFACTURERS):
+        _master(db, "manufacturer", code, name, {"short": short}, i, by)
     for lst, labels in REASONS.items():
         for i, label in enumerate(labels):
             _master(db, "reason", f"{lst}__{i}", label, {"list": lst}, i, by)
@@ -239,6 +248,41 @@ def _doc(db, org, doc_type, status, version_count=1, expiry=None, nbfc=None, que
         d.reviewed_at = ago(days - 1)
     d.created_at = d.updated_at = ago(days)
     return d
+
+
+def _spec(item) -> dict:
+    d = item.data or {}
+    return {"item": item.name, "product": d.get("product"), "grade": d.get("grade"), "size": d.get("size"), "form": d.get("form")}
+
+
+def _stock_line(db, R, S, k, w, code, brand, base, city_adj, users_of, lines, items):
+    """One brand-wise stock line with 90 days of rate history."""
+    rate = base[code] * city_adj[w.city] * R.uniform(0.985, 1.015) * (1.0 if brand.code in ("tata", "jsw") else 0.99)
+    qty = R.choice([18, 25, 40, 60, 85, 120, 150, 210])
+    stale = (k == "kolkata") or R.random() < 0.15
+    hist = []
+    for d in range(89, -1, -1):
+        if stale and d == 0:
+            break
+        rate *= 1 + R.gauss(0.0004, 0.006)
+        if d == 0 and R.random() < 0.12:
+            rate *= R.choice([1.1, 0.9])  # a few unusual moves today
+        qty = max(5, qty + R.randint(-12, 14))
+        hist.append((ago(d, hours=R.randint(1, 4)), round(rate, -1), qty))
+    last_at, last_rate, last_qty = hist[-1]
+    status = "sold_out" if R.random() < 0.05 else "live"
+    if k == "surya":
+        status = "hidden_cutoff"
+    sl = StockLine(org_id=S[k].id, warehouse_id=w.id, item_id=items[code].id, brand_id=brand.id, qty_mt=last_qty, rate=last_rate,
+                   show_price=R.random() < 0.55, status=status, updated_at=last_at, updated_by=R.choice(users_of[k]),
+                   rate_updated_at=last_at, qty_confirmed_at=last_at, held_mt=0)
+    db.add(sl)
+    db.flush()
+    for at, r_, q_ in hist:
+        db.add(RateHistory(stock_line_id=sl.id, org_id=S[k].id, warehouse_id=w.id, item_id=sl.item_id, brand_id=brand.id, city=w.city,
+                           state=w.state, rate=r_, qty_mt=q_, show_price=sl.show_price, recorded_at=at, recorded_by=sl.updated_by,
+                           how="manual"))
+    lines.append((k, w, code, sl))
 
 
 def seed_demo_admin(db: Session) -> list[str]:
@@ -383,38 +427,20 @@ def seed_demo_admin(db: Session) -> list[str]:
                 "Kolkata": 0.975, "Thane": 1.0}
     users_of = {k: [u.id for u in db.execute(select(User).where(User.org_id == (S[k]).id)).scalars()] for k in S}
     lines = []
+    brands = {m.code: m for m in db.execute(select(MasterRecord).where(MasterRecord.kind == "manufacturer")).scalars()}
+    brand_pool = ["jsw", "tata", "sail", "amns", "jspl", "rinl"]
     for k, whs in W.items():
         for w in whs:
             for code in deal_items[k]:
                 if R.random() < 0.25 and len(whs) > 1:
                     continue
-                rate = base[code] * city_adj[w.city] * R.uniform(0.985, 1.015)
-                qty = R.choice([18, 25, 40, 60, 85, 120, 150, 210])
-                stale = (k == "kolkata") or R.random() < 0.15
-                hist = []
-                for d in range(89, -1, -1):
-                    if stale and d == 0:
-                        break
-                    rate *= 1 + R.gauss(0.0004, 0.006)
-                    if d == 0 and R.random() < 0.12:
-                        rate *= R.choice([1.1, 0.9])  # a few unusual moves today
-                    qty = max(5, qty + R.randint(-12, 14))
-                    hist.append((ago(d, hours=R.randint(1, 4)), round(rate, -1), qty))
-                last_at, last_rate, last_qty = hist[-1]
-                status = "sold_out" if R.random() < 0.05 else "live"
-                if k == "surya":
-                    status = "hidden_cutoff"
-                sl = StockLine(org_id=S[k].id, warehouse_id=w.id, item_id=items[code].id, qty_mt=last_qty, rate=last_rate,
-                               show_price=R.random() < 0.55, status=status, updated_at=last_at, updated_by=R.choice(users_of[k]))
-                db.add(sl)
-                db.flush()
-                for at, r_, q_ in hist:
-                    db.add(RateHistory(stock_line_id=sl.id, org_id=S[k].id, warehouse_id=w.id, item_id=sl.item_id, city=w.city,
-                                       state=w.state, rate=r_, qty_mt=q_, show_price=sl.show_price, recorded_at=at, recorded_by=sl.updated_by))
-                lines.append((k, w, code, sl))
+                picks = R.sample(brand_pool, 2 if (k in ("mahalaxmi", "gujarat") and R.random() < 0.45) else 1)
+                for bcode in picks:
+                    _stock_line(db, R, S, k, w, code, brands[bcode], base, city_adj, users_of, lines, items)
     # pending product changes from stockist admins
     for (k, w, code, sl), by in zip([x for x in lines if x[0] in ("mahalaxmi", "gujarat", "deccan")][:4], [admin_m, gadmin, dadmin, admin_m]):
-        db.add(ProductChange(org_id=S[k].id, warehouse_id=w.id, item_id=sl.item_id, submitted_by=by.id,
+        db.add(ProductChange(org_id=S[k].id, warehouse_id=w.id, item_id=sl.item_id, submitted_by=by.id, kind="update",
+                             stock_line_id=sl.id, brand_id=sl.brand_id,
                              change={"rate": [float(sl.rate), float(sl.rate) + R.choice([-400, 300, 650])], "qty_mt": [float(sl.qty_mt), float(sl.qty_mt) + 20]},
                              submitted_at=ago(0, R.randint(2, 30))))
 
@@ -429,7 +455,9 @@ def seed_demo_admin(db: Session) -> list[str]:
         created = ago(R.randint(0, 40), R.randint(0, 20))
         direct = n % 5 == 0
         target = R.choice(stockists) if direct else None
-        req = Requirement(ref=f"REQ-{n:04d}", buyer_org_id=b.id, kind="direct" if direct else "post", target_org_id=target.id if target else None,
+        req = Requirement(ref=f"REQ-{n:04d}", enquiry_no=f"ENQ-{1100 + n}", line_no=1, spec=_spec(items[code]),
+                          services_wanted=[] if n % 2 else ["transport"], manufacturer_rule={"mode": "any", "brands": []},
+                          address=f"{b.city}, {b.state}", buyer_org_id=b.id, kind="direct" if direct else "post", target_org_id=target.id if target else None,
                           item_id=items[code].id, qty_mt=R.choice([10, 15, 25, 40, 60]), city=b.city, state=b.state,
                           required_by=(created + timedelta(days=R.randint(5, 20))).date(), open_until=created + timedelta(days=3),
                           status="open", notified_count=1 if direct else R.randint(3, 9), created_by=users_b[b.id].id, created_at=created)
@@ -690,6 +718,7 @@ def seed_demo_admin(db: Session) -> list[str]:
                                         ("org.suspend", admin, {"org": "Surya Metals"}, 20)):
         audit.record(db, e_action, actor_user_id=actor.id, actor_org_id=actor.org_id, meta=meta, occurred_at=ago(days),
                      reason=meta.get("summary") or meta.get("note"))
+    _seed_mahalaxmi_trade(db, S, B, W, items, lines, owner_m, admin_m)
     audit.record(db, "system.seed_demo", actor_type=ActorType.system_job, meta={"module": "system admin"})
     db.flush()
     return [
@@ -698,3 +727,173 @@ def seed_demo_admin(db: Session) -> list[str]:
         "  Second NBFC ........ nbfc2@steelx.dev",
         "  More company logins: stockists 98000 00011–17, buyers 98000 00021–25, pending sign-ups 98000 00031–34",
     ]
+
+
+def _seed_mahalaxmi_trade(db: Session, S, B, W, items, lines, owner_m, admin_m) -> None:
+    """Deterministic trading data for the demo stockist (Mahalaxmi Steels: owner 98000 00001, admin 98000 00002)
+    so every stockist screen has real cases: open enquiries, a counter-offer to answer, deals to approve,
+    orders to confirm and dispatch, a partial dispatch, a cancellation request and an open dispute."""
+    from app import storage
+    from app.models_admin import Dispatch, WarehouseService
+    from app.stockist_common import breakup
+
+    R = random.Random(2041)
+    m = S["mahalaxmi"]
+    kal, tal, vapi = W["mahalaxmi"]
+    brands = {x.code: x for x in db.execute(select(MasterRecord).where(MasterRecord.kind == "manufacturer")).scalars()}
+    for w, svc in ((kal, {"loading": ("free", None), "transport": ("per_mt", 450), "unloading": ("on_request", None)}),
+                   (tal, {"loading": ("per_mt", 120), "transport": ("per_mt", 500), "unloading": ("not_offered", None)}),
+                   (vapi, {"loading": ("free", None), "transport": ("not_offered", None), "unloading": ("not_offered", None)})):
+        for k, (mode, rate) in svc.items():
+            db.merge(WarehouseService(warehouse_id=w.id, service=k, mode=mode, rate=rate, updated_by=owner_m.id))
+
+    def line(w, code, bcode=None):
+        found = [sl for (k, ww, c, sl) in lines if k == "mahalaxmi" and ww.id == w.id and c == code and (bcode is None or sl.brand_id == brands[bcode].id)]
+        if found:
+            return found[0]
+        sl = StockLine(org_id=m.id, warehouse_id=w.id, item_id=items[code].id, brand_id=brands[bcode or "jsw"].id, qty_mt=80,
+                       rate=round(dict((c, r) for c, *_, r in ITEMS)[code] * 1.01, -1), show_price=True, status="live",
+                       updated_at=ago(0, 2), updated_by=owner_m.id, rate_updated_at=ago(0, 2), qty_confirmed_at=ago(0, 2), held_mt=0)
+        db.add(sl)
+        db.flush()
+        db.add(RateHistory(stock_line_id=sl.id, org_id=m.id, warehouse_id=w.id, item_id=sl.item_id, brand_id=sl.brand_id, city=w.city,
+                           state=w.state, rate=sl.rate, qty_mt=sl.qty_mt, show_price=True, recorded_at=ago(0, 2), recorded_by=owner_m.id, how="new"))
+        lines.append(("mahalaxmi", w, code, sl))
+        return sl
+
+    def hold(sl, qty):
+        sl.qty_mt = max(float(sl.qty_mt), float(sl.held_mt or 0) + qty + 5)
+        sl.held_mt = float(sl.held_mt or 0) + qty
+        if sl.status == "sold_out":
+            sl.status = "live"
+
+    buyer_user = {k: db.execute(select(User).where(User.org_id == b.id)).scalars().first() for k, b in B.items()}
+    n = [0]
+
+    def req(key, code, qty, *, enq, line_no=1, direct=False, services=(), rule=None, hours_left=48, note=None, created_h=5):
+        n[0] += 1
+        b = B[key]
+        r = Requirement(ref=f"REQ-M{n[0]:03d}", enquiry_no=enq, line_no=line_no, buyer_org_id=b.id, kind="direct" if direct else "post",
+                        target_org_id=m.id if direct else None, item_id=items[code].id, qty_mt=qty, city=b.city, state=b.state,
+                        required_by=(utcnow() + timedelta(days=10)).date(), open_until=utcnow() + timedelta(hours=hours_left),
+                        status="open", notified_count=1 if direct else 6, created_by=buyer_user[key].id if buyer_user[key] else None,
+                        created_at=ago(0, created_h), spec=_spec(items[code]), services_wanted=list(services),
+                        manufacturer_rule=rule or {"mode": "any", "brands": []}, address=f"Site office, {b.city}, {b.state}", note=note)
+        db.add(r)
+        db.flush()
+        return r
+
+    def bid(rule_mode, *codes):
+        return {"mode": rule_mode, "brands": [str(brands[c].id) for c in codes]}
+
+    # ---- open enquiries (no quote from us yet)
+    req("konkan", "hr_coil_2", 40, enq="ENQ-2041", services=("transport",), rule=bid("preferred", "jsw"), note="Mill test certificate needed.")
+    req("konkan", "plate_10", 25, enq="ENQ-2041", line_no=2, services=("transport", "unloading"), rule=bid("exclude", "local"))
+    req("patel", "hr_sheet_5", 15, enq="ENQ-2042", rule=bid("only", "jsw", "tata"), hours_left=20)
+    req("chennai", "tmt_12", 30, enq="ENQ-2043", direct=True, services=("transport",), hours_left=6, created_h=2)
+
+    # ---- negotiations
+    def q(r, side, action, rate, qty, at, *, w=None, brand=None, valid_h=24, services=None):
+        db.add(Quote(requirement_id=r.id, stockist_org_id=m.id, buyer_org_id=r.buyer_org_id, side=side, action=action, rate=rate, qty_mt=qty,
+                     warehouse_id=w.id if w else None, brand_id=brands[brand].id if brand else None, services=services,
+                     valid_until=at + timedelta(hours=valid_h) if side == "stockist" else None,
+                     created_by=owner_m.id if side == "stockist" else (buyer_user[[k for k, b in B.items() if b.id == r.buyer_org_id][0]].id),
+                     created_at=at))
+    r1 = req("nashik", "hr_coil_3", 60, enq="ENQ-2038", created_h=20)
+    q(r1, "stockist", "quote", 53900, 60, ago(0, 18), w=kal, brand="jsw", services={})
+    q(r1, "buyer", "counter", 53300, 60, ago(0, 3))                      # our turn
+    r2 = req("konkan", "plate_10", 20, enq="ENQ-2036", services=("transport",), created_h=9)
+    q(r2, "stockist", "quote", 59600, 20, ago(0, 4), w=tal, brand="sail", valid_h=12, services={"transport": {"mode": "per_mt", "rate": 500}})
+    r3 = req("patel", "hr_coil_2", 25, enq="ENQ-2031", hours_left=30, created_h=40)
+    q(r3, "stockist", "quote", 54600, 25, ago(1, 14), w=kal, brand="tata", valid_h=12, services={})  # expired: we may quote again
+
+    # ---- deals waiting for the Stockist owner
+    def deal(no, key, code, qty, rate, w, bcode, *, source="negotiation", buyer_ok=False, services=None, agreed_h=3, r=None):
+        b = B[key]
+        sl = line(w, code, bcode)
+        hold(sl, qty)
+        snap = {"item": items[code].name, "item_spec": items[code].data, "qty_mt": qty, "rate": rate, "value": round(qty * rate, 2),
+                "stockist": {"name": m.legal_name, "city": m.city}, "buyer": {"name": b.legal_name, "city": b.city},
+                "delivery": f"{b.city}, {b.state}", "enquiry": f"{r.enquiry_no} · item {r.line_no}" if r else None}
+        d = Deal(deal_no=no, requirement_id=r.id if r else None, stockist_org_id=m.id, buyer_org_id=b.id, item_id=items[code].id, qty_mt=qty,
+                 rate=rate, value=round(qty * rate, 2), source=source, snapshot=snap, agreed_at=ago(0, agreed_h), warehouse_id=w.id,
+                 brand_id=sl.brand_id, stock_line_id=sl.id, held_mt=qty, services=services or {},
+                 buyer_decision="approved" if buyer_ok else "pending")
+        db.add(d)
+        db.flush()
+        if buyer_ok:
+            db.add(DealApproval(deal_id=d.id, side="buyer", decision="approved", by_user=buyer_user[key].id, role_snapshot="Buyer owner",
+                                at=ago(0, agreed_h - 1 if agreed_h > 1 else 0)))
+        return d
+
+    r4 = req("chennai", "hr_coil_3", 35, enq="ENQ-2029", services=("transport",), created_h=30)
+    r4.status = "converted"
+    q(r4, "stockist", "quote", 53700, 35, ago(1, 2), w=kal, brand="jsw", services={"transport": {"mode": "per_mt", "rate": 450}})
+    q(r4, "buyer", "accept", 53700, 35, ago(0, 6))
+    deal("DEAL-M001", "chennai", "hr_coil_3", 35, 53700, kal, "jsw", buyer_ok=True, services={"transport": {"mode": "per_mt", "rate": 450}}, agreed_h=6, r=r4)
+    deal("DEAL-M002", "konkan", "plate_10", 12, 59900, tal, "sail", source="shown_price", agreed_h=2)
+
+    # ---- orders
+    shakti_id = B["patel"].linked_nbfc_id
+
+    def order(no, key, code, qty, rate, w, bcode, status, *, confirmed=False, sent=0.0, services=None, days=2):
+        d = deal(no.replace("ORD", "DEAL"), key, code, qty, rate, w, bcode, buyer_ok=True, services=services, agreed_h=days * 24 + 5)
+        d.stockist_decision, d.status, d.decided_at = "approved", "approved", ago(days, 2)
+        db.add(DealApproval(deal_id=d.id, side="stockist", decision="approved", by_user=owner_m.id, role_snapshot="Stockist owner", at=d.decided_at))
+        bk = breakup(db, rate, qty, services or {})
+        o = Order(order_no=no, deal_id=d.id, stockist_org_id=m.id, buyer_org_id=B[key].id, nbfc_org_id=B[key].linked_nbfc_id or shakti_id,
+                  value=bk["total"], status=status, created_at=ago(days, 1))
+        db.add(o)
+        db.flush()
+        if status not in ("waiting_nbfc", "on_hold"):
+            o.confirmed_at = ago(days, 0)
+        if status in ("paid", "dispatched", "delivered", "disputed", "accepted"):
+            o.paid_at = ago(max(days - 1, 0), 6)
+            db.add(Payment(order_id=o.id, attempt=1, amount=bk["total"], status="success", reference=f"UTR{R.randint(10**9, 10**10 - 1)}",
+                           due_at=o.paid_at, at=o.paid_at))
+            db.add(LedgerEntry(order_id=o.id, org_id=m.id, entry="nbfc_disbursement", direction="cr", amount=bk["total"],
+                               note="NBFC paid the stockist in full", at=o.paid_at))
+        if confirmed or status in ("dispatched", "delivered", "disputed", "accepted"):
+            o.payment_confirmed_at, o.payment_confirmed_by = ago(max(days - 1, 0), 4), admin_m.id
+        seq = 0
+        for part in ([sent] if 0 < sent < qty else ([qty] if status in ("dispatched", "delivered", "disputed", "accepted") else [])):
+            seq += 1
+            key_p, mime_p, sha_p = storage.put(png_bytes(320, 200, (120, 130, 140)))
+            key_w, mime_w, sha_w = storage.put(pdf_bytes("Weighbridge slip", [f"Order {no}", f"Net weight {part:g} MT"]))
+            db.add(Dispatch(order_id=o.id, seq=seq, qty_mt=part, vehicle_no=f"MH46AB{R.randint(1000, 9999)}", lr_no=f"LR{R.randint(10000, 99999)}",
+                            transporter="Shree Ganesh Roadlines", photos=[{"key": key_p, "mime": mime_p, "sha256": sha_p, "name": "loading_1.png"}],
+                            weighbridge={"key": key_w, "mime": mime_w, "sha256": sha_w, "name": "weighbridge.pdf"}, by_user=admin_m.id,
+                            at=ago(max(days - 1, 0), 2)))
+            sl = db.get(StockLine, d.stock_line_id)
+            sl.qty_mt = float(sl.qty_mt) - part
+            sl.held_mt = float(sl.held_mt) - part
+            d.held_mt = float(d.held_mt) - part
+        if status in ("dispatched", "delivered", "disputed", "accepted"):
+            o.dispatched_at = ago(max(days - 1, 0), 2)
+        if status in ("delivered", "disputed", "accepted"):
+            o.delivered_at, o.delivery_window_ends = ago(0, 20), ago(0, 20) + timedelta(hours=48)
+        return o, d
+
+    order("ORD-26-M101", "patel", "hr_coil_2", 30, 54300, kal, None, "paid", days=1)                                   # confirm payment
+    order("ORD-26-M102", "konkan", "plate_10", 40, 59400, tal, None, "paid", confirmed=True,
+          services={"transport": {"mode": "per_mt", "rate": 500}})                                                     # dispatch (Neha's warehouse)
+    order("ORD-26-M103", "nashik", "hr_coil_3", 50, 53500, kal, None, "paid", confirmed=True, sent=20, days=3)          # partly dispatched
+    o4, _ = order("ORD-26-M104", "patel", "hr_sheet_5", 18, 55600, kal, None, "waiting_nbfc", days=1)                 # buyer asks to cancel
+    db.add(Cancellation(order_id=o4.id, requested_side="buyer", reason="Buyer requirement changed", buyer_agreed=True, at=ago(0, 5)))
+    order("ORD-26-M105", "chennai", "tmt_12", 22, 57600, vapi, None, "paid", confirmed=True)                           # Vapi: not Neha's
+    order("ORD-26-M106", "konkan", "hr_coil_2", 16, 54100, kal, None, "delivered", days=4)
+    o7, d7 = order("ORD-26-M107", "nashik", "plate_10", 28, 59200, kal, None, "disputed", days=5)
+    x = Dispute(dispute_no="DSP-M001", order_id=o7.id, kind="damaged", status="open", raised_by=buyer_user["nashik"].id, raised_at=ago(0, 8),
+                description="Four plates arrived with deep scratches and edge dents. Photos attached.")
+    db.add(x)
+    db.flush()
+    db.add(DisputeMessage(dispute_id=x.id, side="buyer", by_user=buyer_user["nashik"].id, body=x.description,
+                          evidence=[{"name": "plates_damage_1.jpg", "kind": "photo"}, {"name": "plates_damage_2.jpg", "kind": "photo"}], at=ago(0, 8)))
+
+    # ---- a new item waiting for the owner (from the Stockist admin)
+    db.add(ProductChange(org_id=m.id, warehouse_id=tal.id, item_id=items["tmt_12"].id, brand_id=brands["kamdhenu"].id, kind="new_line",
+                         change={"qty_mt": 45, "rate": 57100, "show_price": False}, submitted_by=admin_m.id, submitted_at=ago(0, 4)))
+    for code in ("hr_coil_2", "hr_coil_3", "hr_sheet_5", "plate_10", "tmt_12"):
+        db.merge(OrgItem(org_id=m.id, item_id=items[code].id))
+    db.add(InboxItem(user_id=owner_m.id, kind="quote_received", title="New enquiry: HR Coil 2.0 mm, 40 MT",
+                     body="Konkan Fabricators · ENQ-2041", link="/stockist/enquiries", created_at=ago(0, 5)))

@@ -7,6 +7,7 @@ import "@fontsource/instrument-sans/600";
 import "@fontsource/instrument-sans/700";
 import "./styles.css";
 import "./admin/admin.css";
+import "./stockist/stockist.css";
 
 import { StrictMode, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
@@ -33,6 +34,15 @@ import { Notifications, ViewAs, Privacy, Health } from "./admin/pages/Support";
 import CompanyTeam from "./pages/CompanyTeam";
 import CompanySettings from "./pages/CompanySettings";
 import { SupportViewStart } from "./pages/SupportView";
+import StockistShell from "./stockist/StockistShell";
+import StockistHome from "./stockist/pages/Home";
+import StockToday from "./stockist/pages/Stock";
+import Rates from "./stockist/pages/Rates";
+import Approvals from "./stockist/pages/Approvals";
+import Warehouses from "./stockist/pages/Warehouses";
+import Enquiries, { EnquiryPage } from "./stockist/pages/Enquiries";
+import { Deals as SDeals, Orders as SOrders, Disputes as SDisputes } from "./stockist/pages/Trade";
+import { Reports as SReports, Team as STeam } from "./stockist/pages/Company";
 
 function Private({ children }: { children: ReactNode }) {
   const { user, loading } = useAuth();
@@ -54,6 +64,20 @@ const ADMIN_ROUTES: [string, ReactNode][] = [
   ["masters", <Masters />], ["stock", <Stock />], ["products", <Products />], ["requirements", <Requirements />], ["deals", <Deals />],
   ["orders", <Orders />], ["disputes", <Disputes />], ["commission", <Commission />], ["reports", <Reports />], ["audit", <Audit />],
   ["notifications", <Notifications />], ["view-as", <ViewAs />], ["privacy", <Privacy />], ["health", <Health />],
+];
+
+function StockistOnly({ children }: { children: ReactNode }) {
+  const { user, loading } = useAuth();
+  if (loading) return <div className="center">Loading…</div>;
+  if (!user) return <Navigate to="/login" replace />;
+  if (user.org.type !== "stockist" || user.org.status !== "active") return <Navigate to="/home" replace />;
+  return <StockistShell>{children}</StockistShell>;
+}
+
+const STOCKIST_ROUTES: [string, ReactNode][] = [
+  ["", <StockistHome />], ["stock", <StockToday />], ["rates", <Rates />], ["approvals", <Approvals />], ["warehouses", <Warehouses />],
+  ["enquiries", <Enquiries />], ["enquiries/:id", <EnquiryPage />], ["deals", <SDeals />], ["orders", <SOrders />], ["disputes", <SDisputes />],
+  ["reports", <SReports />], ["team", <STeam />],
 ];
 
 function GuestOnly({ children }: { children: ReactNode }) {
@@ -89,6 +113,7 @@ createRoot(document.getElementById("root")!).render(
           <Route path="/team" element={<Private><CompanyTeam /></Private>} />
           <Route path="/settings" element={<Private><CompanySettings /></Private>} />
           <Route path="/support-view" element={<SupportViewStart />} />
+          {STOCKIST_ROUTES.map(([path, el]) => <Route key={"s" + path} path={`/stockist${path ? "/" + path : ""}`} element={<StockistOnly>{el}</StockistOnly>} />)}
           {ADMIN_ROUTES.map(([path, el]) => <Route key={path} path={`/admin${path ? "/" + path : ""}`} element={<AdminOnly>{el}</AdminOnly>} />)}
           <Route path="*" element={<Navigate to="/home" replace />} />
         </Routes>

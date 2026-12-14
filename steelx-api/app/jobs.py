@@ -9,7 +9,7 @@ import uuid
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app import audit
@@ -36,7 +36,7 @@ def stock_cutoff(db: Session) -> dict:
         return {"hidden": 0, "note": "Cutoff not reached yet"}
     start = datetime(now_ist.year, now_ist.month, now_ist.day, tzinfo=IST)
     hidden = 0
-    for s in db.execute(select(StockLine).where(StockLine.status == "live", StockLine.updated_at < start)).scalars():
+    for s in db.execute(select(StockLine).where(StockLine.status == "live", func.coalesce(StockLine.qty_confirmed_at, StockLine.updated_at) < start)).scalars():
         s.status = "hidden_cutoff"
         hidden += 1
     return {"hidden": hidden}

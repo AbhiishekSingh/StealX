@@ -1,0 +1,100 @@
+/* Stockist workspace. Builds on the admin panel's Option F tokens and components; only adds what
+   company screens need: inline-edit stock tables, a save bar, quote form pieces, price breakup. */
+
+.company .org-chip { display: flex; align-items: center; gap: 10px; margin: 4px 10px 14px; padding: 8px 10px; border-radius: var(--r-md);
+  background: var(--s2); border: 1px solid var(--line); font-size: 13px; font-weight: 600; min-width: 0; }
+.company .org-chip .nav-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.company.collapsed .org-chip { justify-content: center; padding: 6px; }
+.company.collapsed .org-chip .nav-label { display: none; }
+
+/* home */
+.todo { display: flex; flex-direction: column; }
+.todo-row { display: flex; align-items: center; gap: 12px; padding: 13px 18px; border-bottom: 1px solid var(--line); color: var(--chalk); text-decoration: none; font-size: 14.5px; }
+.todo-row:last-child { border-bottom: 0; }
+.todo-row:hover { background: var(--s2); }
+.todo-row i { width: 8px; height: 8px; border-radius: 50%; background: var(--chalk-3); flex: none; }
+.todo-row.urgent i { background: var(--bad); }
+.todo-row svg { color: var(--chalk-3); }
+.ticker { display: flex; flex-direction: column; }
+.ticker-row { display: grid; grid-template-columns: minmax(0, 1fr) auto 56px; gap: 10px; align-items: center; padding: 10px 16px; border-bottom: 1px solid var(--line); font-size: 13.5px; }
+.ticker-row:last-child { border-bottom: 0; }
+.ticker-row small { display: block; color: var(--chalk-3); font-size: 12px; }
+.ticker-row .num { text-align: right; font-variant-numeric: tabular-nums; }
+.ticker-row .num small { font-size: 11.5px; }
+.ticker-row .num small.up { color: var(--good); }
+.ticker-row .num small.down { color: var(--bad); }
+
+/* tables with inline edits */
+.atable td small { display: block; color: var(--chalk-3); font-size: 12px; margin-top: 2px; font-weight: 400; }
+.atable td .badge + small { margin-top: 4px; }
+.cell-in { width: 78px; padding: 6px 8px; text-align: right; font-variant-numeric: tabular-nums; }
+.cell-in.rate { width: 96px; }
+.atable tr.dirty td { background: var(--straw-soft); }
+.atable tr.row-bad td { background: var(--bad-bg); }
+.atable td small.up { color: var(--good); }
+.atable td small.down { color: var(--bad); }
+.stock-table td { padding-top: 9px; padding-bottom: 9px; }
+
+.savebar { position: sticky; bottom: 16px; z-index: 20; display: flex; align-items: center; gap: 10px; margin-top: 16px; padding: 12px 16px;
+  background: var(--s2); border: 1px solid var(--line-2); border-radius: var(--r-lg); box-shadow: var(--sh-3, var(--sh-1)); font-weight: 600; }
+.savebar .grow { flex: 1; }
+
+.adjust-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-bottom: 14px; padding: 10px 14px; background: var(--s1);
+  border: 1px solid var(--line); border-radius: var(--r-lg); font-size: 13.5px; color: var(--chalk-2); }
+
+/* cards and rows */
+.cards { display: flex; flex-direction: column; gap: 8px; }
+.board-item.approval { display: flex; align-items: center; gap: 14px; padding: 14px 16px; overflow: visible; }
+.board-item.approval .grow { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.board-item.approval small { display: block; }
+.row-actions { display: inline-flex; flex-wrap: wrap; gap: 6px; align-items: center; justify-content: flex-end; }
+.files { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 4px; }
+.files a { display: inline-flex; align-items: center; gap: 5px; font-size: 12.5px; color: var(--chalk-2); }
+
+.wh-grid, .deal-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(340px, 1fr)); gap: 14px; }
+.deal-grid .card, .wh-grid .card { margin: 0; }
+.stat-strip.slim { margin: 12px 0; padding: 10px 14px; gap: 8px 22px; }
+.stat-strip.slim div b { font-size: 18px; }
+.kv-inline { display: flex; flex-wrap: wrap; gap: 6px 18px; font-size: 13.5px; }
+.kv-inline small { display: block; color: var(--chalk-3); font-size: 11.5px; }
+
+.choice-list { display: flex; flex-direction: column; gap: 6px; }
+.choice { display: flex; align-items: flex-start; gap: 9px; padding: 9px 12px; border: 1px solid var(--line); border-radius: var(--r-md); background: var(--s2);
+  font-size: 13.5px; cursor: pointer; }
+.choice.on { border-color: var(--straw-line); background: var(--straw-soft); }
+.choice input { margin-top: 3px; }
+.svc-row { display: flex; align-items: center; gap: 10px; padding: 8px 0; border-bottom: 1px solid var(--line); }
+.svc-row .grow { flex: 1; }
+.toggle-row { display: flex; align-items: center; gap: 10px; margin: 10px 0 6px; font-size: 13.5px; cursor: pointer; }
+
+/* quote form */
+.offer-from { display: flex; flex-direction: column; gap: 6px; margin-bottom: 14px; }
+.offer { display: flex; flex-direction: column; align-items: flex-start; gap: 1px; padding: 9px 12px; text-align: left; cursor: pointer; color: var(--chalk);
+  background: var(--s2); border: 1px solid var(--line); border-radius: var(--r-md); font: inherit; font-size: 13px; }
+.offer:hover:not(:disabled) { border-color: var(--line-2); }
+.offer.on { border-color: var(--straw-line); background: var(--straw-soft); }
+.offer:disabled { opacity: .45; cursor: not-allowed; }
+.offer span { color: var(--chalk-2); }
+.offer small { color: var(--chalk-3); font-size: 11.5px; }
+
+.breakup { margin: 14px 0; border: 1px solid var(--line); border-radius: var(--r-md); overflow: hidden; font-size: 13.5px; font-variant-numeric: tabular-nums; }
+.breakup div { display: flex; justify-content: space-between; gap: 12px; padding: 8px 12px; border-bottom: 1px solid var(--line); }
+.breakup div:last-child { border-bottom: 0; }
+.breakup span { color: var(--chalk-2); }
+.breakup .total { background: var(--s2); }
+.breakup .total span, .breakup .total b { color: var(--chalk); font-weight: 700; }
+
+.msg b { font-variant-numeric: tabular-nums; }
+
+@media (max-width: 760px) {
+  .wh-grid, .deal-grid { grid-template-columns: 1fr; }
+  .board-item.approval { flex-wrap: wrap; }
+  .savebar { flex-wrap: wrap; }
+}
+.stock-table td:first-child { min-width: 180px; }
+.stock-table th, .stock-table td { padding-left: 10px; padding-right: 10px; }
+.stock-table td:first-child b, .stock-table td:nth-child(2), .stock-table td:nth-child(3) { white-space: nowrap; }
+.wh-grid { grid-template-columns: repeat(auto-fill, minmax(380px, 1fr)); }
+.wh-grid .card-head h3, .deal-grid .card-head h3 { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.wh-grid .card-head .row-actions { flex-wrap: nowrap; }
+.apage > .card + .dash, .apage > .note + .dash { margin-top: 14px; }

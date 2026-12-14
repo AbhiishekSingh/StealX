@@ -45,6 +45,8 @@ PERMISSIONS: dict[str, tuple[str, str, str]] = {
     "deal.escalate_approve": ("Approve or reject a deal on an owner's behalf (escalation)", "admin", "money"),
     "onboarding.view_own": ("See and correct your own company sign-up", "company", "normal"),
     "staff.manage": ("Add and manage staff in your own company", "company", "normal"),
+    "warehouse.manage": ("Add warehouses, set services, and work on every warehouse of the company", "company", "normal"),
+    "order.view": ("See your company's orders and their status", "fulfilment", "normal"),
     # the confirmed "Who can do what" table (updated 9 Dec 2026)
     "document.verify": ("Verify legal documents", "trading", "normal"),
     "credit.decide": ("Decide buyer credit", "finance", "money"),
@@ -124,25 +126,26 @@ ROLES: dict[str, tuple[str, str, str, dict[str, tuple[str, str]]]] = {
         "product.update": ("own_org", "yes"), "price.show": ("own_org", "yes"),
         "product.view": ("own_org", "yes"), "price.negotiate": ("own_org", "yes"),
         "negotiation.view": ("own_org", "yes"), "dispatch.manage": ("own_org", "yes"),
-        "dispute.respond": ("own_org", "responds"),
+        "dispute.respond": ("own_org", "responds"), "order.view": ("own_org", "yes"),
     }),
     "stockist_owner": ("Stockist owner", "stockist", "app", {
         "product.update": ("own_org", "yes"), "product.approve": ("own_org", "yes"),
         "price.show": ("own_org", "yes"), "product.view": ("own_org", "yes"),
         "price.negotiate": ("own_org", "yes"), "negotiation.view": ("own_org", "view"),
         "deal.approve": ("own_org", "yes"), "staff.manage": ("own_org", "yes"),
+        "warehouse.manage": ("own_org", "yes"), "order.view": ("own_org", "yes"),
     }),
     "buyer_owner": ("Buyer owner", "buyer", "app", {
         "product.view": ("all", "approved_only"), "requirement.post": ("own_org", "yes"),
         "price.negotiate": ("own_org", "yes"), "deal.buy_shown": ("own_org", "yes"),
         "negotiation.view": ("own_org", "yes"), "deal.approve": ("own_org", "yes"),
         "delivery.respond": ("own_org", "yes"), "dispute.respond": ("own_org", "responds"),
-        "staff.manage": ("own_org", "yes"),
+        "staff.manage": ("own_org", "yes"), "order.view": ("own_org", "yes"),
     }),
     "purchase_manager": ("Purchase manager", "buyer", "web", {
         "product.view": ("all", "approved_only"), "requirement.post": ("own_org", "yes"),
         "price.negotiate": ("own_org", "yes"), "deal.buy_shown": ("own_org", "yes"),
-        "negotiation.view": ("own_org", "view"),
+        "negotiation.view": ("own_org", "view"), "order.view": ("own_org", "yes"),
     }),
     "nbfc_user": ("NBFC", "nbfc", "web", {
         "portal.nbfc": ("all", "yes"), "document.verify": ("all", "yes"),
@@ -170,6 +173,7 @@ SETTINGS = {
     "company_web_days": ("Company web session length", 7, "number", "Within the Q1SSL standard's safe limits.", (1, 30), "days"),
     "view_as_minutes": ("\"View as user\" duration", 30, "number", "How long a support view lasts.", (5, 120), "minutes"),
     "second_admin_for_money": ("Second Super admin for money rights", True, "bool", "Money and privileged access changes wait for a different Super admin (O5).", None, None),
+    "gst_percent": ("GST on steel and services", 18, "number", "Used for the price breakup on quotes, deals and orders.", (0, 40), "%"),
     "unusual_price_pct": ("Unusual price alert", 8, "number", "Alert when a rate moves more than this from the previous day.", (1, 50), "%"),
     # Target times for the dashboard work queue. An item older than its target is shown as overdue.
     "target_signup_hours": ("Target: review a sign-up", 96, "number", "Dashboard work queue marks older sign-ups as overdue.", (1, 720), "hours"),

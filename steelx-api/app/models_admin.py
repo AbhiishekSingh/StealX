@@ -172,8 +172,8 @@ class SettingVersion(Base):
 # ---------------------------------------------------------------- stock & rates
 
 class StockLine(Base):
+    """One line per warehouse x item x brand. Unique index uq_stock_wh_item_brand (migration 0004)."""
     __tablename__ = "stock_lines"
-    __table_args__ = (UniqueConstraint("warehouse_id", "item_id", name="uq_stock_wh_item"),)
     id: Mapped[uuid.UUID] = _id()
     org_id: Mapped[uuid.UUID] = _fk("organisations")
     warehouse_id: Mapped[uuid.UUID] = _fk("warehouses")
@@ -184,6 +184,21 @@ class StockLine(Base):
     status: Mapped[str] = mapped_column(String(16), default="live")  # live | hidden_cutoff | sold_out | pending_approval
     updated_at: Mapped[datetime] = _at()
     updated_by: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    brand_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("master_records.id"))
+    held_mt: Mapped[float] = mapped_column(Numeric(12, 3), default=0)
+    rate_updated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    qty_confirmed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    version: Mapped[int] = mapped_column(Integer, default=1)
+
+
+class WarehouseService(Base):
+    __tablename__ = "warehouse_services"
+    warehouse_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("warehouses.id"), primary_key=True)
+    service: Mapped[str] = mapped_column(String(12), primary_key=True)  # loading | transport | unloading
+    mode: Mapped[str] = mapped_column(String(12))                      # free | per_mt | on_request | not_offered
+    rate: Mapped[float | None] = mapped_column(Numeric(12, 2))
+    updated_by: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    updated_at: Mapped[datetime] = _at()
 
 
 class RateHistory(Base):
@@ -201,6 +216,10 @@ class RateHistory(Base):
     show_price: Mapped[bool] = mapped_column(Boolean)
     recorded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     recorded_by: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    brand_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    how: Mapped[str | None] = mapped_column(String(16))     # new | manual | bulk | approval
+    batch: Mapped[str | None] = mapped_column(String(20))
+    approved_by: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
 
 
 class ProductChange(Base):
@@ -216,6 +235,12 @@ class ProductChange(Base):
     submitted_at: Mapped[datetime] = _at()
     decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     reminders_sent: Mapped[int] = mapped_column(Integer, default=0)
+    kind: Mapped[str] = mapped_column(String(16), default="update")  # new_line | update | sold_out
+    stock_line_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("stock_lines.id"))
+    brand_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    decided_by: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    reject_reason: Mapped[str | None] = mapped_column(String(255))
+    batch: Mapped[str | None] = mapped_column(String(20))
 
 
 # ---------------------------------------------------------------- requirements & negotiation
@@ -237,6 +262,13 @@ class Requirement(Base):
     notified_count: Mapped[int] = mapped_column(Integer, default=0)
     created_by: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
     created_at: Mapped[datetime] = _at()
+    enquiry_no: Mapped[str | None] = mapped_column(String(20), index=True)
+    line_no: Mapped[int] = mapped_column(Integer, default=1)
+    spec: Mapped[dict | None] = mapped_column(JSONB)               # snapshot of the buyer's specification
+    manufacturer_rule: Mapped[dict | None] = mapped_column(JSONB)  # {"mode": any|preferred|exclude|only, "brands": [ids]}
+    services_wanted: Mapped[list | None] = mapped_column(JSONB)    # ["loading", "transport", "unloading"]
+    address: Mapped[str | None] = mapped_column(Text)
+    note: Mapped[str | None] = mapped_column(Text)
 
 
 class Quote(Base):
@@ -255,6 +287,11 @@ class Quote(Base):
     valid_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_by: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
     created_at: Mapped[datetime] = _at()
+    brand_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    stock_line_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    services: Mapped[dict | None] = mapped_column(JSONB)   # {"loading": {"mode": "per_mt", "rate": 150}, ...}
+    quoted_incl_gst: Mapped[float | None] = mapped_column(Numeric(12, 2))
+    credit_days: Mapped[int | None] = mapped_column(Integer)
 
 
 # ---------------------------------------------------------------- deals & orders
@@ -281,6 +318,11 @@ class Deal(Base):
     agreed_at: Mapped[datetime] = _at()
     decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     version: Mapped[int] = mapped_column(Integer, default=1)
+    warehouse_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    brand_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    stock_line_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    held_mt: Mapped[float] = mapped_column(Numeric(12, 3), default=0)
+    services: Mapped[dict | None] = mapped_column(JSONB)
 
 
 class DealApproval(Base):
@@ -319,6 +361,26 @@ class Order(Base):
     delivered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     accepted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    payment_confirmed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    payment_confirmed_by: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+
+
+class Dispatch(Base):
+    """Append-only (DB trigger). One row per vehicle; several rows = partial dispatch."""
+    __tablename__ = "dispatches"
+    __table_args__ = (UniqueConstraint("order_id", "seq", name="uq_dispatch_seq"),)
+    id: Mapped[uuid.UUID] = _id()
+    order_id: Mapped[uuid.UUID] = _fk("orders")
+    seq: Mapped[int] = mapped_column(Integer)
+    qty_mt: Mapped[float] = mapped_column(Numeric(12, 3))
+    vehicle_no: Mapped[str] = mapped_column(String(20))
+    lr_no: Mapped[str | None] = mapped_column(String(40))
+    transporter: Mapped[str | None] = mapped_column(String(120))
+    photos: Mapped[list | None] = mapped_column(JSONB)      # [{key, sha256, mime, name}]
+    weighbridge: Mapped[dict | None] = mapped_column(JSONB)
+    note: Mapped[str | None] = mapped_column(String(255))
+    by_user: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    at: Mapped[datetime] = _at()
 
 
 class Payment(Base):
