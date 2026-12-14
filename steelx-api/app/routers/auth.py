@@ -1,4 +1,5 @@
 """Login module endpoints — /api/v1/auth/*"""
+import hmac
 import uuid
 from datetime import timedelta
 
@@ -118,6 +119,11 @@ class OtpVerifyIn(BaseModel):
     code: str = Field(max_length=10)
 
 
+def _test_account(key: str | None) -> bool:
+    """A listed test account on a staging server (see Settings.test_login)."""
+    return bool(key) and key.lower() in get_settings().test_accounts()
+
+
 @router.post("/otp/request")
 def otp_request(body: OtpRequestIn, db: Session = Depends(get_db), ctx: ClientCtx = Depends(client_ctx)):
     s = get_settings()
@@ -131,14 +137,15 @@ def otp_request(body: OtpRequestIn, db: Session = Depends(get_db), ctx: ClientCt
         select(OtpChallenge.created_at).where(OtpChallenge.phone == phone)
         .order_by(OtpChallenge.created_at.desc()).limit(1)
     ).scalar()
-    if last and (now - last).total_seconds() < s.otp_resend_seconds:
+    shared_test = _test_account(phone)  # several testers share these logins: no per-number limits
+    if last and not shared_test and (now - last).total_seconds() < s.otp_resend_seconds:
         wait = s.otp_resend_seconds - int((now - last).total_seconds())
         raise err(429, "otp_too_soon", f"Wait {wait} seconds before asking for a new code.", retry_after=wait)
     per_phone = db.execute(
         select(func.count()).select_from(OtpChallenge)
         .where(OtpChallenge.phone == phone, OtpChallenge.created_at > hour_ago)
     ).scalar()
-    if per_phone >= s.otp_per_phone_per_hour:
+    if per_phone >= s.otp_per_phone_per_hour and not shared_test:
         audit.record(db, "auth.otp_rate_limited", outcome=AuditOutcome.denied, meta={"phone": mask_phone(phone)}, ip=ctx.ip, user_agent=ctx.user_agent)
         db.commit()
         raise err(429, "otp_limit", "Too many codes requested for this number. Try again in an hour.", retry_after=3600)
@@ -155,7 +162,8 @@ def otp_request(body: OtpRequestIn, db: Session = Depends(get_db), ctx: ClientCt
     user = db.execute(
         select(User).where(User.phone == phone, User.login_method == LoginMethod.otp)
     ).scalar()
-    code = new_otp()
+    test = bool(user) and shared_test
+    code = s.test_login_code if test else new_otp()
     ch = OtpChallenge(
         phone=phone, user_id=user.id if user else None, code_hash=keyed_hash(code),
         expires_at=now + timedelta(seconds=s.otp_ttl_seconds), ip=ctx.ip,
@@ -163,12 +171,13 @@ def otp_request(body: OtpRequestIn, db: Session = Depends(get_db), ctx: ClientCt
     db.add(ch)
     db.flush()
     # Same response whether or not the number is registered, so numbers can't be harvested.
-    if user:
+    if user and not test:
         get_sms_sender().send_otp(phone, code)
     audit.record(
         db, "auth.otp_requested", actor_user_id=user.id if user else None,
         actor_org_id=user.org_id if user else None, entity_type="otp_challenge", entity_id=ch.id,
-        meta={"phone": mask_phone(phone), "known": bool(user)}, ip=ctx.ip, user_agent=ctx.user_agent,
+        meta={"phone": mask_phone(phone), "known": bool(user), **({"test_login": True} if test else {})},
+        ip=ctx.ip, user_agent=ctx.user_agent,
     )
     db.commit()
     out = {
@@ -293,7 +302,7 @@ def password_login(body: PasswordLoginIn, db: Session = Depends(get_db), ctx: Cl
     factor = db.execute(
         select(MfaFactor).where(MfaFactor.user_id == user.id, MfaFactor.status == MfaStatus.active)
     ).scalar()
-    if not factor:
+    if not factor and not _test_account(user.email):
         raise err(403, "mfa_not_set_up", "Your authenticator isn't set up. Ask a Super admin to reset it.")
 
     user.failed_login_count = 0
@@ -345,6 +354,8 @@ def mfa_verify(body: MfaVerifyIn, response: Response, db: Session = Depends(get_
     user = db.get(User, t.user_id)
     factor = db.execute(select(MfaFactor).where(MfaFactor.user_id == user.id, MfaFactor.status == MfaStatus.active)).scalar()
     kind = _check_totp_or_backup(db, user, factor, body.code) if factor else None
+    if not kind and _test_account(user.email) and hmac.compare_digest(body.code.replace(" ", ""), s.test_login_code):
+        kind = "test"
     if not kind:
         left = s.mfa_max_attempts - t.attempts
         audit.record(db, "auth.mfa_failed", outcome=AuditOutcome.failed, actor_user_id=user.id,

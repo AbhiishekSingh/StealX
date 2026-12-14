@@ -56,6 +56,20 @@ class Settings(BaseSettings):
 
     web_base_url: str = "http://localhost:5173"
 
+    # Test logins for a shared TEST server (STEELX_ENV=staging only; refused in production).
+    # The listed accounts sign in with one fixed code instead of an SMS OTP or authenticator code.
+    test_login: bool = False
+    test_login_code: str = ""
+    test_login_accounts: str = ""  # comma-separated: +919800000001,officer@steelx.dev,...
+
+    def test_accounts(self) -> set[str]:
+        if not (self.test_login and self.env == "staging"):
+            return set()
+        return {a.strip().lower() for a in self.test_login_accounts.split(",") if a.strip()}
+
+
+WEAK_CODES = {"123456", "654321", "123123", "112233", "121212", "000000", "111111", "999999"}
+
 
 def enforce_safe_settings(s: Settings) -> None:
     """Refuse to start with development shortcuts in staging/production."""
@@ -71,6 +85,14 @@ def enforce_safe_settings(s: Settings) -> None:
             problems.append("STEELX_DATA_KEY must be set")
         if not s.cookie_secure:
             problems.append("STEELX_COOKIE_SECURE must be true")
+        if s.test_login and s.env == "production":
+            problems.append("STEELX_TEST_LOGIN must be false in production")
+        if s.test_login and s.env == "staging":
+            code = s.test_login_code
+            if not (code.isdigit() and len(code) == s.otp_length) or code in WEAK_CODES or len(set(code)) < 3:
+                problems.append(f"STEELX_TEST_LOGIN_CODE must be {s.otp_length} digits and not an easy pattern")
+            if not s.test_accounts():
+                problems.append("STEELX_TEST_LOGIN_ACCOUNTS must list the test accounts")
         if problems:
             raise RuntimeError("Unsafe settings for %s: %s" % (s.env, "; ".join(problems)))
 
