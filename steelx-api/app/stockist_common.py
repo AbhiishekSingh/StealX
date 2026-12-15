@@ -51,8 +51,33 @@ def stockist(*codes: str, any_of: bool = False):
     return checker
 
 
+def _hidden_owner(entity: str, entity_id) -> uuid.UUID | None:
+    """A record row-level security hid from the caller: look up its company without the company filter
+    (a fresh session has none), so the attempt is still audited as cross-company."""
+    from app.models_admin import Deal, Dispute, Document, Enquiry, Order, Quote
+
+    models = {"enquiry": (Enquiry, "buyer_org_id"), "quote": (Quote, "stockist_org_id"), "deal": (Deal, "buyer_org_id"),
+              "order": (Order, "buyer_org_id"), "document": (Document, "org_id"), "dispute": (Dispute, None)}
+    if entity not in models:
+        return None
+    try:
+        rid = uuid.UUID(str(entity_id))
+    except ValueError:
+        return None
+    model, col = models[entity]
+    with SessionLocal() as s:
+        row = s.get(model, rid)
+        if row is None:
+            return None
+        if col is None:  # dispute -> its order
+            row, col = s.get(Order, row.order_id), "buyer_org_id"
+        return getattr(row, col, None) if row else None
+
+
 def not_found(p: Principal, ctx: ClientCtx, entity: str, entity_id, owner_org: uuid.UUID | None = None) -> HTTPException:
     """404 for a record the caller can't see. Another company's record is audited as a cross-company attempt."""
+    if owner_org is None:
+        owner_org = _hidden_owner(entity, entity_id)
     if owner_org is not None and owner_org != p.user.org_id:
         with SessionLocal() as s:
             audit.record(s, "access.cross_org_denied", outcome=AuditOutcome.denied, actor_user_id=p.user.id,

@@ -83,3 +83,38 @@ a.kpi:focus-visible { outline: 2px solid var(--straw); outline-offset: 2px; }
 .cart-line > .btn { margin-top: 27px; }
 .cart-line .afield small.muted { font-size: 11.5px; }
 .company .apage > .card + .card, .company .apage > .note + .card, .company .apage > .card + .note { margin-top: 14px; }
+
+/* v1.8 enquiry cart: compact rows on top, one line form, sticky total bar */
+.head-summary { display: flex; width: 100%; align-items: center; gap: 12px; margin-bottom: 14px; padding: 12px 16px; text-align: left; font: inherit; font-size: 13.5px;
+  color: var(--chalk-2); background: var(--s1); border: 1px solid var(--line); border-radius: var(--r-lg); cursor: pointer; }
+.head-summary > span:first-child { flex: 1; }
+.head-summary b { color: var(--chalk); }
+.cart-rows { display: flex; flex-direction: column; }
+.cart-row { display: flex; align-items: center; gap: 12px; padding: 11px 16px; border-bottom: 1px solid var(--line); font-size: 14px; }
+.cart-row .n { width: 22px; color: var(--chalk-3); font-variant-numeric: tabular-nums; }
+.cart-row .grow { flex: 1; min-width: 0; }
+.cart-row small { display: block; color: var(--chalk-3); font-size: 12.5px; }
+.cart-row .warn-text { color: var(--warn); }
+.cart-row.blocked { background: var(--warn-bg); }
+.cart-row .num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.line-form { padding: 14px 16px; border-bottom: 1px solid var(--line); background: var(--s2); }
+.line-form .grid3, .line-form .grid2 { margin-top: 10px; }
+.line-form-head { display: flex; align-items: center; gap: 8px; }
+.line-form-foot { display: flex; gap: 8px; margin-top: 14px; }
+.spec-row { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px; margin-top: 12px; padding: 12px; border-radius: var(--r-md);
+  background: var(--s1); border: 1px solid var(--line); }
+.spec-row .afield { margin: 0; min-width: 110px; flex: 0 1 140px; }
+.spec-row .afield.qty { flex-basis: 130px; }
+.spec-row .afield.qty .ainput { background: var(--straw-soft); border-color: var(--straw-line); font-weight: 600; }
+.spec-row .afield.unit { flex-basis: 90px; min-width: 80px; }
+.spec-row .ton { padding-bottom: 9px; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.cart-bar .badge { font-weight: 500; }
+
+/* enquiry history */
+.timeline { list-style: none; margin: 0; padding: 6px 0; }
+.timeline li { display: grid; grid-template-columns: 130px 1fr; gap: 12px; padding: 9px 18px; font-size: 13.5px; position: relative; }
+.timeline li + li { border-top: 1px solid var(--line); }
+.timeline .when { color: var(--chalk-3); font-variant-numeric: tabular-nums; font-size: 12.5px; padding-top: 1px; }
+.timeline small { display: block; color: var(--chalk-3); font-size: 12.5px; margin-top: 2px; }
+.timeline li.stockist b { color: var(--info); }
+.timeline li.deal b { color: var(--good); }

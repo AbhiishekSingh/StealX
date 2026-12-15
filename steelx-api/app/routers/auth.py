@@ -124,20 +124,15 @@ def _test_account(key: str | None) -> bool:
     return bool(key) and key.lower() in get_settings().test_accounts()
 
 
-@router.post("/otp/request")
-def otp_request(body: OtpRequestIn, db: Session = Depends(get_db), ctx: ClientCtx = Depends(client_ctx)):
+def otp_limits(db: Session, phone: str, ctx: ClientCtx, shared_test: bool = False) -> None:
+    """Resend wait, per-number and per-network hourly limits (shared by sign-in and sign-up codes)."""
     s = get_settings()
-    phone = normalise_phone(body.phone)
-    if not phone:
-        raise err(422, "invalid_phone", "Enter a 10-digit Indian mobile number.")
-
     now = utcnow()
     hour_ago = now - timedelta(hours=1)
     last = db.execute(
         select(OtpChallenge.created_at).where(OtpChallenge.phone == phone)
         .order_by(OtpChallenge.created_at.desc()).limit(1)
     ).scalar()
-    shared_test = _test_account(phone)  # several testers share these logins: no per-number limits
     if last and not shared_test and (now - last).total_seconds() < s.otp_resend_seconds:
         wait = s.otp_resend_seconds - int((now - last).total_seconds())
         raise err(429, "otp_too_soon", f"Wait {wait} seconds before asking for a new code.", retry_after=wait)
@@ -158,6 +153,18 @@ def otp_request(body: OtpRequestIn, db: Session = Depends(get_db), ctx: ClientCt
             audit.record(db, "auth.otp_rate_limited", outcome=AuditOutcome.denied, meta={"by": "ip"}, ip=ctx.ip, user_agent=ctx.user_agent)
             db.commit()
             raise err(429, "otp_limit", "Too many codes requested from this network. Try again later.", retry_after=3600)
+
+
+@router.post("/otp/request")
+def otp_request(body: OtpRequestIn, db: Session = Depends(get_db), ctx: ClientCtx = Depends(client_ctx)):
+    s = get_settings()
+    phone = normalise_phone(body.phone)
+    if not phone:
+        raise err(422, "invalid_phone", "Enter a 10-digit Indian mobile number.")
+
+    now = utcnow()
+    shared_test = _test_account(phone)  # several testers share these logins: no per-number limits
+    otp_limits(db, phone, ctx, shared_test)
 
     user = db.execute(
         select(User).where(User.phone == phone, User.login_method == LoginMethod.otp)
@@ -203,7 +210,7 @@ def otp_verify(body: OtpVerifyIn, response: Response, db: Session = Depends(get_
 
     ch.attempts += 1
     code = "".join(c for c in body.code if c.isdigit())
-    ok = ch.user_id is not None and consteq(keyed_hash(code), ch.code_hash)
+    ok = ch.user_id is not None and ch.purpose == "login" and consteq(keyed_hash(code), ch.code_hash)
     if not ok:
         left = s.otp_max_attempts - ch.attempts
         audit.record(db, "auth.otp_failed", outcome=AuditOutcome.failed, actor_user_id=ch.user_id,

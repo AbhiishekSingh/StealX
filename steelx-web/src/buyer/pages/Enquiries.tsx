@@ -1,14 +1,15 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
-import { ArrowRight, ClipboardList, Plus, Send, Trash2 } from "lucide-react";
+import { ArrowRight, ClipboardList, Copy, Plus, Send, Trash2 } from "lucide-react";
 import { useEffect, useState } from "react";
-import { Link, useNavigate, useParams } from "react-router-dom";
+import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 
 import {
-  Badge, Btn, Card, Empty, Field, Note, Page, State, Tabs, act, day, hours, inr, label, num, toast, useDialog, useLoad, useReason, when,
+  Badge, Btn, Card, Empty, Field, Modal, Note, Page, State, Tabs, act, day, hours, inr, label, num, toast, useDialog, useLoad, useReason, when,
 } from "../../admin/kit";
 import { api, ApiError } from "../../lib/api";
 import { useBuyer } from "../BuyerShell";
-import { Group, SERVICES, SVC_LABEL, plusDays, today, useMasters, type Masters } from "./common";
+import { canPieces, missing, toMt } from "../../lib/itemSpec";
+import { Group, SERVICES, SVC_LABEL, plusDays, today, useMasters, type Item, type Masters } from "./common";
 
 type ItemSummary = {
   id: string; label: string; line_no: number; item: string; spec: Record<string, any>; qty_mt: number; agreed_mt: number; status: string; kind: string;
@@ -20,7 +21,7 @@ type Enq = {
   lines?: Line[]; version?: number; created_at?: string; submitted_at: string | null; closed_at?: string | null; close_reason?: string | null;
   stockist?: string | null; items?: ItemSummary[]; legacy?: boolean;
 };
-type Line = { item_id: string; qty: number | string; unit: string; grade: string | null; rule_mode: string; brand_ids: string[]; note: string | null };
+type Line = { item_id: string; qty: number | string; unit: string; grade: string | null; rule_mode: string; brand_ids: string[]; note: string | null; spec: Record<string, string | number> };
 
 const poss = (n: string) => (n.endsWith("s") ? `${n}'` : `${n}'s`);
 const RULES: [string, string][] = [["any", "Any make"], ["preferred", "Preferred makes"], ["exclude", "Not these makes"], ["only", "Only these makes"]];
@@ -124,12 +125,53 @@ function Submitted({ e, reload }: { e: Enq; reload: () => void }) {
       </div>
       {e.status === "closed" && <Note>Closed {when(e.closed_at)}{e.close_reason ? `: ${e.close_reason}` : ""}.</Note>}
       <Card title="Items"><ItemRows items={e.items ?? []} /></Card>
+      {e.id && <History id={e.id} />}
       {node}
     </Page>
   );
 }
 
-const blankLine = (): Line => ({ item_id: "", qty: "", unit: "MT", grade: null, rule_mode: "any", brand_ids: [], note: null });
+function History({ id }: { id: string }) {
+  const h = useLoad<{ at: string; who: string | null; text: string; item: string | null; detail: string | null; side: string }[]>(`/api/v1/buyer/enquiries/${id}/history`);
+  const [all, setAll] = useState(false);
+  const rows = h.data ?? [];
+  return (
+    <Card title="History" actions={rows.length > 8 && <Btn size="xs" tone="ghost" onClick={() => setAll(!all)}>{all ? "Show less" : `Show all ${rows.length}`}</Btn>}>
+      <State loading={h.loading && !h.data} error={h.error}>
+        {rows.length ? (
+          <ol className="timeline">
+            {(all ? rows : rows.slice(0, 8)).map((r, i) => (
+              <li key={i} className={r.side}>
+                <span className="when">{when(r.at)}</span>
+                <span><b>{r.who ? `${r.who}: ` : ""}{r.text}</b>{r.item && <span className="muted"> · {r.item}</span>}{r.detail && <small>{r.detail}</small>}</span>
+              </li>
+            ))}
+          </ol>
+        ) : <Empty title="Nothing yet" />}
+      </State>
+    </Card>
+  );
+}
+
+const blankLine = (): Line => ({ item_id: "", qty: "", unit: "MT", grade: null, rule_mode: "any", brand_ids: [], note: null, spec: {} });
+
+type LineState = { mt: number | null; why: string | null; blockers: string[] };
+
+/** Tonnes and what still blocks submit, for one line (the server checks the same rules). */
+function lineState(l: Line, m: Masters): LineState {
+  const it = m.items.find((i) => i.id === l.item_id);
+  const blockers: string[] = [];
+  if (!it) return { mt: null, why: null, blockers: ["Choose a product"] };
+  const q = Number(l.qty);
+  const [mt, why] = toMt(it, q, l.unit, l.spec ?? {});
+  const need = missing(it, l.spec ?? {}, l.unit);
+  if (!(q > 0)) blockers.push("Enter the quantity");
+  else if (mt === null) blockers.push("Weight pending");
+  else if (mt < 0.1) blockers.push("Below 0.1 MT");
+  if (need.length) blockers.push(`Enter ${need.join(", ")}`);
+  if (l.rule_mode !== "any" && !l.brand_ids.length) blockers.push("Choose makes");
+  return { mt, why, blockers };
+}
 
 function Cart({ draft, onSubmitted }: { draft?: Enq; onSubmitted?: () => void }) {
   const nav = useNavigate();
@@ -142,19 +184,28 @@ function Cart({ draft, onSubmitted }: { draft?: Enq; onSubmitted?: () => void })
     delivery_warehouse_id: draft?.delivery_warehouse_id ?? "", required_by: draft?.required_by ?? plusDays(10), open_hours: draft?.open_hours ?? 72,
     services_wanted: draft?.services_wanted ?? ["transport"], note: draft?.note ?? "",
   });
-  const [lines, setLines] = useState<Line[]>(draft?.lines?.length ? draft.lines.map((l) => ({ ...blankLine(), ...l })) : [blankLine()]);
+  const [params] = useSearchParams();
+  const [lines, setLines] = useState<Line[]>(draft?.lines?.length ? draft.lines.map((l) => ({ ...blankLine(), ...l, spec: l.spec ?? {} }))
+    : [{ ...blankLine(), item_id: params.get("item") ?? "" }]);
+  const [editing, setEditing] = useState<number | null>(draft?.lines?.length ? null : 0);
+  const [headOpen, setHeadOpen] = useState(!draft?.delivery_warehouse_id);
+  const [reviewing, setReviewing] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   useEffect(() => {
     if (!draft && m.data && !f.delivery_warehouse_id && m.data.addresses[0]) setF((x) => ({ ...x, delivery_warehouse_id: m.data!.addresses[0].id, open_hours: m.data!.open_days * 24 }));
   }, [m.data, draft, f.delivery_warehouse_id]);
   const no = draft?.enquiry_no ?? "New enquiry";
+  const states = m.data ? lines.map((l) => lineState(l, m.data!)) : [];
+  const filled = lines.map((l, i) => [l, states[i]] as const).filter(([l]) => l.item_id);
+  const totalMt = filled.reduce((a, [, st]) => a + (st?.mt ?? 0), 0);
+  const blockers = filled.reduce((a, [, st]) => a + (st?.blockers.length ? 1 : 0), 0);
 
   const body = () => ({
     delivery_warehouse_id: f.delivery_warehouse_id || null, required_by: f.required_by || null, open_hours: Number(f.open_hours) || null,
     services_wanted: f.services_wanted, note: f.note || null, version,
     lines: lines.filter((l) => l.item_id).map((l) => ({ ...l, qty: Number(l.qty) || 0.0001, grade: l.grade || null, note: l.note || null,
-      brand_ids: l.rule_mode === "any" ? [] : l.brand_ids })),
+      brand_ids: l.rule_mode === "any" ? [] : l.brand_ids, spec: l.spec ?? {} })),
   });
   const save = async (go = true): Promise<string | null> => {
     setErr(null);
@@ -179,88 +230,184 @@ function Cart({ draft, onSubmitted }: { draft?: Enq; onSubmitted?: () => void })
       reloadCtx();
       if (onSubmitted) onSubmitted(); else nav(`/buyer/enquiries/${eid}`, { replace: true });
     } catch (e) {
-      setErr((e as ApiError).message);
+      setErr((e as ApiError).message); setReviewing(false);
     } finally { setBusy(false); }
   };
   const setLine = (i: number, patch: Partial<Line>) => setLines(lines.map((l, j) => (j === i ? { ...l, ...patch } : l)));
+  const addLine = (from?: Line) => {
+    const next = from ? { ...blankLine(), item_id: from.item_id, grade: from.grade, rule_mode: from.rule_mode, brand_ids: from.brand_ids, unit: from.unit } : blankLine();
+    setLines([...lines, next]); setEditing(lines.length);
+  };
   const required = f.required_by ? new Date(f.required_by + "T23:59:00") : null;
   const openEnds = new Date(Date.now() + Number(f.open_hours) * 3600e3);
   const tooLong = required && openEnds > required;
+  const addr = m.data?.addresses.find((a) => a.id === f.delivery_warehouse_id);
 
   return (
     <Page title={no} crumbs={[["Enquiries & quotes", "/buyer/enquiries"], [no]]}
-      actions={<>
-        {id && <Btn tone="danger" icon={Trash2} onClick={async () => {
-          if (await dlg.confirm("Delete this draft", "It hasn't been sent to anyone. This can't be undone.", { confirm: "Delete draft", danger: true })
-            && await act("DELETE", `/api/v1/buyer/enquiries/${id}`, undefined, "Draft deleted.")) nav("/buyer/enquiries");
-        }}>Delete draft</Btn>}
-        <Btn onClick={async () => { if (await save()) toast("Draft saved. Only your company can see it."); }}>Save draft</Btn>
-        <Btn tone="primary" icon={Send} disabled={busy} onClick={submit}>Send to stockists</Btn>
-      </>}>
+      actions={id && <Btn tone="danger" icon={Trash2} onClick={async () => {
+        if (await dlg.confirm("Delete this draft", "It hasn't been sent to anyone. This can't be undone.", { confirm: "Delete draft", danger: true })
+          && await act("DELETE", `/api/v1/buyer/enquiries/${id}`, undefined, "Draft deleted.")) nav("/buyer/enquiries");
+      }}>Delete draft</Btn>}>
       <State loading={m.loading && !m.data} error={m.error}>
         {m.data && <>
           {err && <Note tone="bad">{err}</Note>}
-          <Card title="Delivery" pad>
-            <div className="grid3">
-              <Field label="Deliver to">
-                <select className="aselect" value={f.delivery_warehouse_id} onChange={(e) => setF({ ...f, delivery_warehouse_id: e.target.value })}>
-                  <option value="">Choose a delivery address</option>
-                  {m.data.addresses.map((a) => <option key={a.id} value={a.id}>{a.name}, {a.city}</option>)}
-                </select>
-              </Field>
-              <Field label="Needed by"><input className="ainput" type="date" min={today()} value={f.required_by} onChange={(e) => setF({ ...f, required_by: e.target.value })} /></Field>
-              <Field label="Collect quotes for" hint={tooLong ? "Must end before the needed-by date." : `Until ${openEnds.toLocaleString("en-IN", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })}`}>
-                <select className="aselect" value={f.open_hours} onChange={(e) => setF({ ...f, open_hours: Number(e.target.value) })}>
-                  {[12, 24, 48, 72, 96, 120, 168].map((h) => <option key={h} value={h}>{hours(h)}</option>)}
-                </select>
-              </Field>
-            </div>
-            <Group label="Services you'd like priced (per MT)">
-              <div className="brand-chips">{SERVICES.map(([k, l]) => <button key={k} type="button" className={f.services_wanted.includes(k) ? "on" : ""} aria-pressed={f.services_wanted.includes(k)}
-                onClick={() => setF({ ...f, services_wanted: f.services_wanted.includes(k) ? f.services_wanted.filter((x) => x !== k) : [...f.services_wanted, k] })}>{l}</button>)}</div>
-            </Group>
-            <Field label="Note for stockists (optional)"><input className="ainput" maxLength={1000} value={f.note} onChange={(e) => setF({ ...f, note: e.target.value })}
-              placeholder="Site timings, unloading access, test certificates needed…" /></Field>
-          </Card>
+          {headOpen ? (
+            <Card title="Delivery" pad actions={addr && <Btn size="xs" tone="ghost" onClick={() => setHeadOpen(false)}>Done</Btn>}>
+              <div className="grid3">
+                <Field label="Deliver to">
+                  <select className="aselect" value={f.delivery_warehouse_id} onChange={(e) => setF({ ...f, delivery_warehouse_id: e.target.value })}>
+                    <option value="">Choose a delivery address</option>
+                    {m.data.addresses.map((a) => <option key={a.id} value={a.id}>{a.name}, {a.city}</option>)}
+                  </select>
+                </Field>
+                <Field label="Needed by"><input className="ainput" type="date" min={today()} value={f.required_by} onChange={(e) => setF({ ...f, required_by: e.target.value })} /></Field>
+                <Field label="Collect quotes for" hint={tooLong ? "Must end before the needed-by date." : `Until ${openEnds.toLocaleString("en-IN", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })}`}>
+                  <select className="aselect" value={f.open_hours} onChange={(e) => setF({ ...f, open_hours: Number(e.target.value) })}>
+                    {[12, 24, 48, 72, 96, 120, 168].map((h) => <option key={h} value={h}>{hours(h)}</option>)}
+                  </select>
+                </Field>
+              </div>
+              <Group label="Services you'd like priced (per MT)">
+                <div className="brand-chips">{SERVICES.map(([k, l]) => <button key={k} type="button" className={f.services_wanted.includes(k) ? "on" : ""} aria-pressed={f.services_wanted.includes(k)}
+                  onClick={() => setF({ ...f, services_wanted: f.services_wanted.includes(k) ? f.services_wanted.filter((x) => x !== k) : [...f.services_wanted, k] })}>{l}</button>)}</div>
+              </Group>
+              <Field label="Note for stockists (optional)"><input className="ainput" maxLength={1000} value={f.note} onChange={(e) => setF({ ...f, note: e.target.value })}
+                placeholder="Site timings, unloading access, test certificates needed…" /></Field>
+            </Card>
+          ) : (
+            <button className="head-summary" onClick={() => setHeadOpen(true)}>
+              <span><b>{addr ? `${addr.name}, ${addr.city}` : "No delivery address"}</b> · needed by {day(f.required_by)} · quotes for {hours(Number(f.open_hours))}
+                · {f.services_wanted.length ? f.services_wanted.map((x) => SVC_LABEL[x]).join(", ") : "ex-warehouse"}</span>
+              <span className="link-btn">Change</span>
+            </button>
+          )}
 
-          <Card title={`Items (${lines.length})`} actions={lines.length < 20 && <Btn icon={Plus} onClick={() => setLines([...lines, blankLine()])}>Add item</Btn>}>
-            {lines.map((l, i) => <CartLine key={i} n={i + 1} l={l} m={m.data!} onChange={(p) => setLine(i, p)} onRemove={lines.length > 1 ? () => setLines(lines.filter((_, j) => j !== i)) : undefined} />)}
+          <Card title={`Items (${filled.length})`}>
+            <div className="cart-rows">
+              {lines.map((l, i) => i === editing ? (
+                <LineForm key={i} n={i + 1} l={l} m={m.data!} st={states[i]} onChange={(p) => setLine(i, p)}
+                  onDone={() => setEditing(null)} onNextSame={() => addLine(l)}
+                  onRemove={lines.length > 1 ? () => { setLines(lines.filter((_, j) => j !== i)); setEditing(null); } : undefined} />
+              ) : l.item_id ? (
+                <LineRow key={i} n={i + 1} l={l} m={m.data!} st={states[i]} onEdit={() => setEditing(i)} onCopy={() => { setLines([...lines, { ...l, spec: { ...l.spec } }]); setEditing(lines.length); }}
+                  onRemove={() => { setLines(lines.filter((_, j) => j !== i)); if (editing !== null && editing > i) setEditing(editing - 1); }} />
+              ) : null)}
+            </div>
+            {lines.length < 20 && editing === null && <div className="cart-foot"><Btn icon={Plus} onClick={() => addLine()}>Add item</Btn></div>}
           </Card>
           <Note>Each item goes to every verified stockist dealing in it whose minimum order fits. Stockists see your company name, city and quantity; prices they quote are per MT, ex-warehouse and before GST.</Note>
+
+          <div className="savebar cart-bar" role="region" aria-label="Enquiry total">
+            <span>{filled.length} item{filled.length === 1 ? "" : "s"} · <b>{num(totalMt, 3)} MT</b></span>
+            {blockers > 0 ? <span className="badge warn">{blockers} item{blockers === 1 ? "" : "s"} to finish</span> : filled.length > 0 && <span className="badge good">Ready to send</span>}
+            <span className="grow" />
+            <Btn onClick={async () => { if (await save()) toast("Draft saved. Only your company can see it."); }}>Save draft</Btn>
+            <Btn tone="primary" disabled={!filled.length || blockers > 0 || !f.delivery_warehouse_id || !!tooLong} onClick={() => { setEditing(null); setReviewing(true); }}>Review & send</Btn>
+          </div>
         </>}
       </State>
+      {reviewing && m.data && (
+        <Modal open wide title={`Review ${no}`} onClose={() => setReviewing(false)}
+          lead={`Deliver to ${addr ? `${addr.name}, ${addr.city}` : "—"} · needed by ${day(f.required_by)} · quotes collected for ${hours(Number(f.open_hours))}`}>
+          <div className="atable-wrap"><table className="atable compact">
+            <thead><tr><th>#</th><th>Item</th><th>Specification</th><th className="num">Quantity</th><th>Make</th></tr></thead>
+            <tbody>{filled.map(([l, st], i) => {
+              const it = m.data!.items.find((x) => x.id === l.item_id);
+              return <tr key={i}><td>{i + 1}</td><td><b>{it?.name}</b>{l.grade && <small>{l.grade}</small>}{l.note && <small>{l.note}</small>}</td>
+                <td>{specText(it, l) || <span className="muted">—</span>}</td>
+                <td className="num">{num(Number(l.qty), 3)} {unitText(l.unit)}{l.unit !== "MT" && <small>= {num(st?.mt, 3)} MT</small>}</td>
+                <td>{ruleText(l, m.data!)}</td></tr>;
+            })}</tbody>
+          </table></div>
+          <div className="modal-actions">
+            <span className="grow" style={{ textAlign: "left" }}><b>{num(totalMt, 3)} MT</b> in {filled.length} item{filled.length === 1 ? "" : "s"}</span>
+            <button className="btn btn-quiet sm" onClick={() => setReviewing(false)}>Back to edit</button>
+            <Btn tone="primary" icon={Send} disabled={busy} onClick={submit}>Send to stockists</Btn>
+          </div>
+        </Modal>
+      )}
       {dlg.node}
     </Page>
   );
 }
 
-function CartLine({ n, l, m, onChange, onRemove }: { n: number; l: Line; m: Masters; onChange: (p: Partial<Line>) => void; onRemove?: () => void }) {
-  const q = Number(l.qty);
-  const mt = l.unit === "KG" ? q / 1000 : q;
+const unitText = (u: string) => (u === "PCS" ? "pcs" : u === "KG" ? "kg" : "MT");
+const specText = (it: Item | undefined, l: Line) => (it?.spec ?? []).filter((f) => (l.spec?.[f.key] ?? "") !== "")
+  .map((f) => `${f.label} ${l.spec[f.key]}${f.unit ? ` ${f.unit}` : ""}`).join(" · ");
+const ruleText = (l: Line, m: Masters) => l.rule_mode === "any" ? "Any" : `${RULES.find(([k]) => k === l.rule_mode)?.[1]}: ${l.brand_ids.map((b) => m.brands.find((x) => x.id === b)?.short).filter(Boolean).join(", ")}`;
+
+function LineRow({ n, l, m, st, onEdit, onCopy, onRemove }: { n: number; l: Line; m: Masters; st?: LineState; onEdit: () => void; onCopy: () => void; onRemove: () => void }) {
+  const it = m.items.find((x) => x.id === l.item_id);
   return (
-    <div className="cart-line">
-      <span className="line-no">Item {n}</span>
-      <Field label="Product">
-        <select className="aselect" value={l.item_id} onChange={(e) => onChange({ item_id: e.target.value })}>
-          <option value="">Choose a product</option>
-          {m.items.map((i) => <option key={i.id} value={i.id}>{i.name}</option>)}
-        </select>
-      </Field>
-      <Field label="Quantity" hint={l.unit === "KG" && q > 0 ? `= ${num(mt, 3)} MT` : undefined}>
-        <input className="ainput" type="number" min={0} step="any" value={l.qty} onChange={(e) => onChange({ qty: e.target.value })} />
-      </Field>
-      <Field label="Unit"><select className="aselect" value={l.unit} onChange={(e) => onChange({ unit: e.target.value })}><option>MT</option><option>KG</option></select></Field>
-      <Field label="Make"><select className="aselect" value={l.rule_mode} onChange={(e) => onChange({ rule_mode: e.target.value })}>{RULES.map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></Field>
-      {onRemove ? <Btn tone="ghost" icon={Trash2} title={`Remove item ${n}`} onClick={onRemove} /> : <span />}
-      {l.rule_mode !== "any" && (
-        <div className="brands">
-          <Group label={l.rule_mode === "exclude" ? "Makes you don't want" : l.rule_mode === "only" ? "Only accept these makes" : "Makes you prefer"}>
-            <div className="brand-chips">{m.brands.map((b) => <button key={b.id} type="button" className={l.brand_ids.includes(b.id) ? "on" : ""} aria-pressed={l.brand_ids.includes(b.id)}
-              onClick={() => onChange({ brand_ids: l.brand_ids.includes(b.id) ? l.brand_ids.filter((x) => x !== b.id) : [...l.brand_ids, b.id] })}>{b.name}</button>)}</div>
-          </Group>
+    <div className={"cart-row" + (st?.blockers.length ? " blocked" : "")}>
+      <span className="n">{n}</span>
+      <span className="grow"><b>{it?.name}</b>
+        <small>{[specText(it, l), l.grade, ruleText(l, m) !== "Any" ? ruleText(l, m) : null, l.note].filter(Boolean).join(" · ") || "No extra specification"}</small>
+        {!!st?.blockers.length && <small className="warn-text">{st.blockers.join(" · ")}</small>}
+      </span>
+      <span className="num"><b>{num(Number(l.qty), 3)} {unitText(l.unit)}</b>{l.unit !== "MT" && <small>{st?.mt !== null && st?.mt !== undefined ? `= ${num(st.mt, 3)} MT` : "weight pending"}</small>}</span>
+      <span className="row-actions">
+        <Btn size="xs" onClick={onEdit}>Edit</Btn>
+        <Btn size="xs" icon={Copy} title={`Copy item ${n}`} onClick={onCopy} />
+        <Btn size="xs" tone="ghost" icon={Trash2} title={`Remove item ${n}`} onClick={onRemove} />
+      </span>
+    </div>
+  );
+}
+
+function LineForm({ n, l, m, st, onChange, onDone, onNextSame, onRemove }: {
+  n: number; l: Line; m: Masters; st?: LineState; onChange: (p: Partial<Line>) => void; onDone: () => void; onNextSame: () => void; onRemove?: () => void;
+}) {
+  const [cat, setCat] = useState(() => m.items.find((i) => i.id === l.item_id)?.category_code ?? "");
+  const it = m.items.find((i) => i.id === l.item_id);
+  const cats = Array.from(new Map(m.items.map((i) => [i.category_code, i.category])).entries());
+  const items = m.items.filter((i) => !cat || i.category_code === cat);
+  const setVal = (k: string, v: string) => onChange({ spec: { ...l.spec, [k]: v } });
+  return (
+    <div className="line-form">
+      <div className="line-form-head"><b>Item {n}</b><span className="grow" />{onRemove && <Btn size="xs" tone="ghost" icon={Trash2} title={`Remove item ${n}`} onClick={onRemove} />}</div>
+      <div className="grid3">
+        <Field label="Category"><select className="aselect" value={cat} onChange={(e) => setCat(e.target.value)}>
+          <option value="">All categories</option>{cats.map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></Field>
+        <Field label="Product"><select className="aselect" value={l.item_id} onChange={(e) => onChange({ item_id: e.target.value, spec: {}, grade: null, unit: "MT" })}>
+          <option value="">Choose a product</option>{items.map((i) => <option key={i.id} value={i.id}>{i.name}</option>)}</select></Field>
+        <Field label="Standard & grade (optional)"><select className="aselect" value={l.grade ?? ""} disabled={!it?.grades.length} onChange={(e) => onChange({ grade: e.target.value || null })}>
+          <option value="">{it?.grades.length ? "Any" : "—"}</option>{it?.grades.map((g) => <option key={g}>{g}</option>)}</select></Field>
+      </div>
+      {it && (
+        <div className="spec-row" role="group" aria-label="Specification and quantity">
+          {it.spec.map((f) => (
+            <label key={f.key} className="afield">
+              <span>{f.label}{f.unit ? ` (${f.unit})` : ""}{f.required === "always" || (f.required === "pcs" && l.unit === "PCS") ? " *" : ""}</span>
+              {f.type === "choice"
+                ? <select className="aselect" value={String(l.spec?.[f.key] ?? "")} onChange={(e) => setVal(f.key, e.target.value)}><option value="">{f.required === "optional" || l.unit !== "PCS" ? "Any" : "Choose"}</option>{(f.options ?? []).map((o) => <option key={o}>{o}</option>)}</select>
+                : <input className="ainput" inputMode={f.type === "number" ? "decimal" : undefined} value={String(l.spec?.[f.key] ?? "")}
+                  placeholder={f.min !== null && f.min !== undefined ? `${f.min}–${f.max}` : undefined} onChange={(e) => setVal(f.key, e.target.value)} />}
+            </label>
+          ))}
+          <label className="afield qty"><span>Quantity *</span><input className="ainput" type="number" min={0} step="any" value={l.qty} onChange={(e) => onChange({ qty: e.target.value })} /></label>
+          <label className="afield unit"><span>Unit</span><select className="aselect" value={l.unit} onChange={(e) => onChange({ unit: e.target.value })}>
+            <option value="MT">MT</option><option value="KG">kg</option>{canPieces(it) && <option value="PCS">Pcs</option>}</select></label>
+          <span className="ton">{st?.mt !== null && st?.mt !== undefined ? (l.unit === "MT" ? "" : `= ${num(st.mt, 3)} MT`) : Number(l.qty) > 0 ? <span className="badge warn" title={st?.why ?? ""}>Weight pending</span> : ""}</span>
         </div>
       )}
-      {q > 0 && mt < 0.1 && <div className="brands"><Note tone="warn">The smallest quantity is 0.1 MT (100 kg).</Note></div>}
+      {st?.why && st.mt === null && Number(l.qty) > 0 && <p className="muted small">{st.why}</p>}
+      <div className="grid2">
+        <Field label="Make"><select className="aselect" value={l.rule_mode} onChange={(e) => onChange({ rule_mode: e.target.value })}>{RULES.map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></Field>
+        <Field label="Note for this item (optional)"><input className="ainput" maxLength={500} value={l.note ?? ""} onChange={(e) => onChange({ note: e.target.value || null })} placeholder="Cut lengths, test certificate…" /></Field>
+      </div>
+      {l.rule_mode !== "any" && (
+        <Group label={l.rule_mode === "exclude" ? "Makes you don't want" : l.rule_mode === "only" ? "Only accept these makes" : "Makes you prefer"}>
+          <div className="brand-chips">{m.brands.map((b) => <button key={b.id} type="button" className={l.brand_ids.includes(b.id) ? "on" : ""} aria-pressed={l.brand_ids.includes(b.id)}
+            onClick={() => onChange({ brand_ids: l.brand_ids.includes(b.id) ? l.brand_ids.filter((x) => x !== b.id) : [...l.brand_ids, b.id] })}>{b.name}</button>)}</div>
+        </Group>
+      )}
+      {st && st.mt !== null && st.mt < 0.1 && <Note tone="warn">The smallest quantity is 0.1 MT (100 kg).</Note>}
+      <div className="line-form-foot">
+        <Btn tone="primary" disabled={!l.item_id} onClick={onDone}>Add to enquiry</Btn>
+        <Btn disabled={!l.item_id} onClick={onNextSame}>Add & next of same item</Btn>
+      </div>
     </div>
   );
 }

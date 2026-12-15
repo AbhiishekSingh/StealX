@@ -13,6 +13,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app import audit
+from app.item_spec import defaults_for
 from app.models import (
     ActorType, LoginChannel, LoginMethod, MfaFactor, MfaStatus, Organisation, OrgStatus, OrgType, Role, User, UserRole,
     UserStatus,
@@ -84,6 +85,9 @@ CATEGORIES = [
     ("plate", "Plate", ["Grade", "Thickness (mm)", "Width (mm)", "Length (mm)", "Mill certificate"], ["Plate"]),
     ("structural", "Structural (angle, channel, beam)", ["Section", "Size", "Grade", "Length (m)"], ["Angle", "Channel", "Beam"]),
     ("pipes", "Pipes & tubes", ["Type", "Outer diameter", "Wall thickness (mm)", "Length (m)"], ["Pipe", "Tube"]),
+    ("cr", "CR coil / sheet", ["Grade", "Thickness (mm)", "Width (mm)"], ["Coil", "Sheet"]),
+    ("merchant", "Merchant bars (flat, square, round)", ["Size", "Grade", "Length (m)"], ["Flat", "Square", "Round"]),
+    ("bright", "Bright bars", ["Size", "Grade", "Length (m)"], ["Round", "Square", "Flat"]),
 ]
 ITEMS = [  # code, name, category, product, grade, size, form, base rate ₹/MT
     ("hr_coil_2", "HR Coil 2.0 mm E250", "hr_coil", "HR Coil", "IS 2062 E250", "2.0 mm", "Coil", 54200),
@@ -98,6 +102,15 @@ ITEMS = [  # code, name, category, product, grade, size, form, base rate ₹/MT
     ("ismb_200", "ISMB 200 Beam", "structural", "ISMB Beam", "E250", "200", "Beam", 60400),
     ("channel_100", "MS Channel 100×50", "structural", "MS Channel", "E250", "100×50", "Channel", 58600),
     ("erw_2in", "ERW Pipe 2 inch", "pipes", "ERW Pipe", "IS 1239", "2 inch, 3.2 mm", "Pipe", 64500),
+]
+# Master data only (no demo stock), so the catalogue covers all categories without changing the demo trades.
+EXTRA_ITEMS = [
+    ("cr_sheet_1", "CR Sheet 1.0 mm CR2", "cr", "CR Sheet", "IS 513 CR2", "1.0 mm", "Sheet", 0),
+    ("cr_coil_08", "CR Coil 0.8 mm CR4", "cr", "CR Coil", "IS 513 CR4", "0.8 mm", "Coil", 0),
+    ("flat_50x6", "MS Flat 50×6", "merchant", "MS Flat", "IS 2062 E250", "50×6", "Flat", 0),
+    ("round_20", "MS Round 20 mm", "merchant", "MS Round", "IS 2062 E250", "20 mm", "Round", 0),
+    ("square_25", "MS Square 25 mm", "merchant", "MS Square", "IS 2062 E250", "25 mm", "Square", 0),
+    ("bright_round_20", "Bright Round 20 mm EN8", "bright", "Bright Round", "EN 8", "20 mm", "Round", 0),
 ]
 MANUFACTURERS = [  # code, name, short name
     ("jsw", "JSW Steel", "JSW"), ("tata", "Tata Steel", "Tata"), ("sail", "Steel Authority of India", "SAIL"),
@@ -139,14 +152,16 @@ def seed_masters(db: Session, by=None) -> dict:
         _master(db, "document_type", code, name, {"who": who, "mandatory": mand, "expires": exp}, i, by)
     for i, (code, name, fields, forms) in enumerate(CATEGORIES):
         _master(db, "category", code, name, {"fields": fields, "forms": forms}, i, by)
-    for i, f in enumerate(["Coil", "Sheet", "Bar", "Plate", "Angle", "Channel", "Beam", "Pipe", "Tube"]):
+    for i, f in enumerate(["Coil", "Sheet", "Bar", "Plate", "Angle", "Channel", "Beam", "Pipe", "Tube", "Flat", "Square", "Round"]):
         _master(db, "form", f.lower(), f, {}, i, by)
     for i, u in enumerate(["MT", "Kg", "Pieces", "Bundles"]):
         _master(db, "unit", u.lower(), u, {}, i, by)
     items = {}
-    for i, (code, name, cat, prod, grade, size, form, _) in enumerate(ITEMS):
-        items[code] = _master(db, "item", code, name, {"category": cat, "product": prod, "grade": grade, "size": size,
-                                                       "form": form, "unit": "MT"}, i, by)
+    for i, (code, name, cat, prod, grade, size, form, _) in enumerate(ITEMS + EXTRA_ITEMS):
+        m = _master(db, "item", code, name, {"category": cat, "product": prod, "grade": grade, "size": size,
+                                             "form": form, "unit": "MT", **defaults_for(cat, code)}, i, by)
+        if i < len(ITEMS):
+            items[code] = m
     for i, (code, name, short) in enumerate(MANUFACTURERS):
         _master(db, "manufacturer", code, name, {"short": short}, i, by)
     for lst, labels in REASONS.items():
@@ -286,6 +301,7 @@ def _stock_line(db, R, S, k, w, code, brand, base, city_adj, users_of, lines, it
 
 
 def seed_demo_admin(db: Session) -> list[str]:
+    R.seed(7)  # same demo data every time, whatever ran before in this process
     items = seed_masters(db)
     plat = db.execute(select(Organisation).where(Organisation.code == "PLAT")).scalar()
     admin = db.execute(select(User).where(User.email == "admin@steelx.dev")).scalar()

@@ -5,6 +5,7 @@ import { Brand } from "../components/ui";
 import { api, ApiError } from "../lib/api";
 import { loginPathFor, useAuth } from "../lib/auth";
 import { supportView } from "../lib/api";
+import SignupStatus from "./SignupStatus";
 import { SupportBanner } from "./SupportView";
 
 // Each workspace module appears only if the user holds its permission.
@@ -101,10 +102,7 @@ export default function Home() {
         )}
 
         {pending ? (
-          <div className="pending">
-            <b>Waiting for approval</b>
-            <p>You'll get an SMS once your GST, PAN and documents are verified.</p>
-          </div>
+          <SignupStatus />
         ) : (
           <>
             <h3>Sections</h3>

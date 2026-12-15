@@ -77,6 +77,7 @@ def _view_as_principal(request: Request, db: Session, data: dict) -> "Principal"
             db.commit()
     fake = AuthSession(id=va.id, user_id=user.id, status=SessionStatus.active, channel="web",
                        idle_expires_at=va.expires_at, absolute_expires_at=va.expires_at)
+    _company_context(db, user)
     return Principal(user=user, session=fake, perms=permissions.effective(db, user), via_cookie=False,
                      view_as_id=va.id, view_as_admin=va.admin_user_id)
 
@@ -125,7 +126,17 @@ def current_principal(request: Request, db: Session = Depends(get_db)) -> Princi
     ):
         raise _unauthorised("This account can't be used right now.")
 
+    _company_context(db, user)
     return Principal(user=user, session=session, perms=permissions.effective(db, user), via_cookie=via_cookie)
+
+
+def _company_context(db: Session, user: User, actor: User | None = None) -> None:
+    """Company users only see their company's rows in RLS-protected tables (second layer, C06)."""
+    from app.db import set_company_context
+    from app.models import OrgType
+
+    if user.org and user.org.org_type != OrgType.platform:
+        set_company_context(db, user.org_id, (actor or user).id)
 
 
 def require(code: str):

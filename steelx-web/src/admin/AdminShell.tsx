@@ -1,7 +1,7 @@
 import {
   Activity, Bell, Building2, ClipboardList, Eye, FileCheck2, Gavel, Handshake, KeyRound, LayoutDashboard, LineChart, ListTree,
   LogOut, PackageCheck, PanelLeftClose, PanelLeftOpen, Percent, Plus, Receipt, ScrollText, Search, Send, ShieldCheck, SlidersHorizontal,
-  Truck, UserPlus, Users, type LucideIcon, FileBarChart2, LockKeyhole, ChevronRight, CornerDownLeft,
+  Truck, UserPlus, Users, type LucideIcon, FileBarChart2, LifeBuoy, LockKeyhole, ChevronRight, CornerDownLeft,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link, NavLink, useLocation, useNavigate } from "react-router-dom";
@@ -23,10 +23,13 @@ export const NAV: { group: string; items: [string, string, string, LucideIcon][]
   { group: "Control", items: [["team", "Admin team", "/admin/team", ShieldCheck], ["access", "Roles & access", "/admin/access", KeyRound],
     ["settings", "Settings", "/admin/settings", SlidersHorizontal], ["masters", "Masters", "/admin/masters", ListTree]] },
   { group: "Insight", items: [["reports", "Reports", "/admin/reports", FileBarChart2], ["audit", "Audit & security", "/admin/audit", ScrollText]] },
-  { group: "Support", items: [["notifications", "Notifications", "/admin/notifications", Send], ["view_as", "View as user", "/admin/view-as", Eye],
+  { group: "Support", items: [["support", "Support tickets", "/admin/support", LifeBuoy], ["notifications", "Notifications", "/admin/notifications", Send], ["view_as", "View as user", "/admin/view-as", Eye],
     ["privacy", "Privacy & retention", "/admin/privacy", LockKeyhole], ["health", "System health", "/admin/health", Activity]] },
 ];
-const HOT = new Set(["deals", "disputes", "access"]);
+const HOT = new Set(["deals", "disputes", "access", "support"]);
+// Sidebar keys are admin module names; support tickets use the Companies module's rights.
+const MODULE_OF: Record<string, string> = { support: "orgs" };
+const modOf = (m: string) => MODULE_OF[m] ?? m;
 
 type Inbox = { unread: number; items: { id: string; kind: string; title: string; body: string | null; at: string; read: boolean; link: string | null }[] };
 type Hit = { kind: string; title: string; sub: string; link: string; icon?: LucideIcon };
@@ -68,7 +71,7 @@ export default function AdminShell({ children }: { children: ReactNode }) {
 
   if (!user) return null;
   const roleName = user.roles.map((r) => r.name).join(", ");
-  const groups = NAV.map((g) => ({ ...g, items: g.items.filter(([m]) => m === "settings" || can(`admin.${m}.view`)) })).filter((g) => g.items.length);
+  const groups = NAV.map((g) => ({ ...g, items: g.items.filter(([m]) => m === "settings" || can(`admin.${modOf(m)}.view`)) })).filter((g) => g.items.length);
 
   return (
     <CrumbCtx.Provider value={setCrumbs}>
@@ -170,7 +173,7 @@ function Palette({ onClose, can }: { onClose: () => void; can: (c: string) => bo
   const [sel, setSel] = useState(0);
   const list = useRef<HTMLDivElement>(null);
 
-  const pages: Hit[] = useMemo(() => NAV.flatMap((g) => g.items.filter(([m]) => m === "settings" || can(`admin.${m}.view`))
+  const pages: Hit[] = useMemo(() => NAV.flatMap((g) => g.items.filter(([m]) => m === "settings" || can(`admin.${modOf(m)}.view`))
     .map(([, l, to, I]) => ({ kind: "Go", title: l, sub: g.group, link: to, icon: I }))), [can]);
   const actions: Hit[] = useMemo(() => [
     ...(can("admin.orgs.manage") ? [["Add stockist", "/admin/orgs?add=stockist"], ["Add buyer", "/admin/orgs?add=buyer"], ["Add NBFC", "/admin/orgs?add=nbfc"]] : []),

@@ -2,7 +2,7 @@
 // grouped sidebar with counts, breadcrumbs, notifications. Links show only what this person may do;
 // the API enforces every right regardless.
 import {
-  Bell, ChevronRight, ClipboardList, CreditCard, Gavel, Handshake, LayoutDashboard, LogOut, PanelLeftClose, PanelLeftOpen, Search,
+  Bell, Building2, ChevronRight, ClipboardList, CreditCard, History, LifeBuoy, Gavel, Handshake, LayoutDashboard, LogOut, PanelLeftClose, PanelLeftOpen, Search,
   SlidersHorizontal, Truck, Users, type LucideIcon,
 } from "lucide-react";
 import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from "react";
@@ -30,7 +30,8 @@ const NAV: { group: string; items: [string, string, string, LucideIcon, string][
   { group: "Buy", items: [["find", "Find steel", "/buyer/find", Search, "find"], ["enquiries", "Enquiries & quotes", "/buyer/enquiries", ClipboardList, "negotiations"],
     ["deals", "Deal approvals", "/buyer/deals", Handshake, "negotiations"]] },
   { group: "After the deal", items: [["orders", "Orders & delivery", "/buyer/orders", Truck, "orders"], ["disputes", "Disputes", "/buyer/disputes", Gavel, "orders"]] },
-  { group: "Company", items: [["credit", "Credit & EMIs", "/buyer/credit", CreditCard, "orders"], ["team", "Team", "/buyer/team", Users, "team"]] },
+  { group: "Company", items: [["credit", "Credit & EMIs", "/buyer/credit", CreditCard, "orders"], ["team", "Team", "/buyer/team", Users, "team"],
+    ["profile", "Company profile", "/buyer/profile", Building2, "profile"], ["support", "Help & support", "/buyer/support", LifeBuoy, "support"]] },
 ];
 const HOT = new Set(["enquiries", "deals", "disputes", "credit"]);
 
@@ -139,6 +140,7 @@ export default function BuyerShell({ children }: { children: ReactNode }) {
                 <div className="pop menu-pop" role="menu">
                   <div style={{ padding: "8px 10px 10px" }}><b>{user.full_name}</b><div className="muted small">{roleName}, {user.org.name}</div></div>
                   <hr />
+                  <Link to="/buyer/activity" role="menuitem"><History size={15} /> My activity</Link>
                   <Link to="/settings" role="menuitem"><SlidersHorizontal size={15} /> Settings and appearance</Link>
                   <button role="menuitem" onClick={toggleNav}>{collapsed ? <PanelLeftOpen size={15} /> : <PanelLeftClose size={15} />} {collapsed ? "Expand" : "Collapse"} sidebar</button>
                   <hr />

@@ -723,7 +723,9 @@ def health_jobs(p: Principal = Depends(view("health")), db: Session = Depends(ge
         last = db.execute(select(JobRun).where(JobRun.job == key).order_by(JobRun.started_at.desc()).limit(1)).scalar()
         fails = db.execute(select(func.count()).select_from(JobRun).where(JobRun.job == key, JobRun.status == "failed",
                                                                            JobRun.started_at > utcnow() - timedelta(days=7))).scalar()
-        out.append({"job": key, "label": label, "last_status": last.status if last else "never",
+        every = jobs.SCHEDULE.get(key)
+        out.append({"job": key, "label": label, "schedule": (f"every {every} min" if isinstance(every, int) else f"daily at {every}") if every else None,
+                    "last_status": last.status if last else "never",
                     "last_run": jsonable(last.started_at) if last else None, "last_result": last.result if last else None,
                     "last_error": last.error if last else None, "failures_7d": fails, "last_id": str(last.id) if last else None})
     recent = db.execute(select(JobRun).order_by(JobRun.started_at.desc()).limit(50)).scalars().all()

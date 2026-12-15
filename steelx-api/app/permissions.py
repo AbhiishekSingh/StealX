@@ -30,7 +30,7 @@ _RANK = {Scope.own: 0, Scope.own_org: 1, Scope.counterpart: 2, Scope.all: 3}
 
 # While a company is waiting for approval (or fixing a rejected sign-up) its users may only
 # see and correct their sign-up.
-PENDING_ORG_PERMISSIONS = {"onboarding.view_own": Scope.own_org}
+PENDING_ORG_PERMISSIONS = {"onboarding.view_own": Scope.own_org, "support.raise": Scope.own_org}
 
 # Rights paused while a company's mandatory document has expired (spec §8).
 TRADING_PREFIXES = ("product.", "price.", "requirement.", "deal.", "dispatch.", "delivery.", "credit.", "payment.")

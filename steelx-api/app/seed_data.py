@@ -45,6 +45,9 @@ PERMISSIONS: dict[str, tuple[str, str, str]] = {
     "deal.escalate_approve": ("Approve or reject a deal on an owner's behalf (escalation)", "admin", "money"),
     "onboarding.view_own": ("See and correct your own company sign-up", "company", "normal"),
     "staff.manage": ("Add and manage staff in your own company", "company", "normal"),
+    "company.view": ("See your company profile, documents and your own activity", "company", "normal"),
+    "company.manage": ("Upload company documents and ask Steel Exchange to change the company profile", "company", "normal"),
+    "support.raise": ("Raise and follow help & support tickets", "company", "normal"),
     "warehouse.manage": ("Add warehouses, set services, and work on every warehouse of the company", "company", "normal"),
     "order.view": ("See your company's orders and their status", "fulfilment", "normal"),
     "credit.manage": ("Give consent to NBFCs and upload the documents they ask for", "finance", "normal"),
@@ -124,12 +127,14 @@ ROLES: dict[str, tuple[str, str, str, dict[str, tuple[str, str]]]] = {
         **_admin(OFFICER_DEFAULT_RIGHTS, OFFICER_OWN_SCOPE),
     }),
     "stockist_admin": ("Stockist admin", "stockist", "web", {
+        "company.view": ("own_org", "yes"), "support.raise": ("own_org", "yes"),
         "product.update": ("own_org", "yes"), "price.show": ("own_org", "yes"),
         "product.view": ("own_org", "yes"), "price.negotiate": ("own_org", "yes"),
         "negotiation.view": ("own_org", "yes"), "dispatch.manage": ("own_org", "yes"),
         "dispute.respond": ("own_org", "responds"), "order.view": ("own_org", "yes"),
     }),
     "stockist_owner": ("Stockist owner", "stockist", "app", {
+        "company.view": ("own_org", "yes"), "company.manage": ("own_org", "yes"), "support.raise": ("own_org", "yes"),
         "product.update": ("own_org", "yes"), "product.approve": ("own_org", "yes"),
         "price.show": ("own_org", "yes"), "product.view": ("own_org", "yes"),
         "price.negotiate": ("own_org", "yes"), "negotiation.view": ("own_org", "view"),
@@ -137,6 +142,7 @@ ROLES: dict[str, tuple[str, str, str, dict[str, tuple[str, str]]]] = {
         "warehouse.manage": ("own_org", "yes"), "order.view": ("own_org", "yes"),
     }),
     "buyer_owner": ("Buyer owner", "buyer", "app", {
+        "company.view": ("own_org", "yes"), "company.manage": ("own_org", "yes"), "support.raise": ("own_org", "yes"),
         "product.view": ("all", "approved_only"), "requirement.post": ("own_org", "yes"),
         "price.negotiate": ("own_org", "yes"), "deal.buy_shown": ("own_org", "yes"),
         "negotiation.view": ("own_org", "yes"), "deal.approve": ("own_org", "yes"),
@@ -144,6 +150,7 @@ ROLES: dict[str, tuple[str, str, str, dict[str, tuple[str, str]]]] = {
         "staff.manage": ("own_org", "yes"), "order.view": ("own_org", "yes"), "credit.manage": ("own_org", "yes"),
     }),
     "purchase_manager": ("Purchase manager", "buyer", "web", {
+        "company.view": ("own_org", "yes"), "support.raise": ("own_org", "yes"),
         "product.view": ("all", "approved_only"), "requirement.post": ("own_org", "yes"),
         "price.negotiate": ("own_org", "yes"), "deal.buy_shown": ("own_org", "yes"),
         "negotiation.view": ("own_org", "view"), "order.view": ("own_org", "yes"),
@@ -174,6 +181,9 @@ SETTINGS = {
     "company_web_days": ("Company web session length", 7, "number", "Within the Q1SSL standard's safe limits.", (1, 30), "days"),
     "view_as_minutes": ("\"View as user\" duration", 30, "number", "How long a support view lasts.", (5, 120), "minutes"),
     "second_admin_for_money": ("Second Super admin for money rights", True, "bool", "Money and privileged access changes wait for a different Super admin (O5).", None, None),
+    "stock_reminder_minutes": ("Remind stockists before the cutoff", 60, "number", "Minutes before the daily cutoff when stockists with unconfirmed stock get a reminder.", (10, 360), "minutes"),
+    "delivery_window_reminder_hours": ("Remind buyers before the delivery window ends", 12, "number", "Hours before auto-acceptance when the Buyer owner is reminded to accept or dispute.", (1, 72), "hours"),
+    "job_max_attempts": ("Background job attempts", 3, "number", "A failed job is retried with a growing wait (5, 10, 20 min…) up to this many attempts, then all Super admins are alerted.", (1, 6), "attempts"),
     "gst_percent": ("GST on steel and services", 18, "number", "Used for the price breakup on quotes, deals and orders.", (0, 40), "%"),
     "unusual_price_pct": ("Unusual price alert", 8, "number", "Alert when a rate moves more than this from the previous day.", (1, 50), "%"),
     # Target times for the dashboard work queue. An item older than its target is shown as overdue.

@@ -120,7 +120,7 @@ def test_pending_company_can_log_in_with_onboarding_only(client):
     r = otp_login(client, PENDING_OWNER)
     assert r.status_code == 200
     perms = client.get("/api/v1/me/permissions").json()["permissions"]
-    assert [p["code"] for p in perms] == ["onboarding.view_own"]
+    assert [p["code"] for p in perms] == ["onboarding.view_own", "support.raise"]  # sign-up status + help & support only
 
 
 def test_app_only_user_blocked_on_web_allowed_on_app(client, app_client):

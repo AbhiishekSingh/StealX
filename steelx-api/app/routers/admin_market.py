@@ -496,7 +496,9 @@ def stock_board(item_id: uuid.UUID | None = None, city: str | None = None, state
                       "lines": sorted(rows, key=lambda r: r["rate"])})
     board.sort(key=lambda b: b["item"])
     facets = {"cities": sorted({w.city for _, w, _ in lines}), "states": sorted({w.state for _, w, _ in lines}),
-              "items": [{"id": str(i.id), "name": i.name} for i in sorted(items.values(), key=lambda i: i.name)],
+              # items with stock first, so price history opens on an item that has prices
+              "items": [{"id": str(i.id), "name": i.name, "stocked": i.id in groups}
+                        for i in sorted(items.values(), key=lambda i: (i.id not in groups, i.name))],
               "stockists": sorted([{"id": str(o.id), "name": o.trade_name or o.legal_name} for o in {o for _, _, o in lines}], key=lambda x: x["name"])}
     return {"board": board, "facets": facets, "cutoff": get_setting(db, "stock_cutoff_time")}
 
@@ -557,7 +559,7 @@ def remind_owner(change_id: uuid.UUID, p: Principal = Depends(manage("products")
         raise bad(404, "not_found", "Nothing waiting.")
     r.reminders_sent += 1
     notify_org(db, r.org_id, "product_approval_reminder", "Stock changes are waiting for your approval",
-               "Open Product approvals in the app to approve or reject them.")
+               "Open Product approvals in the app to approve or reject them.", link="/stockist/approvals", perm="product.approve")
     rec(db, p, ctx, "products.remind_owner", entity_type="product_change", entity_id=r.id)
     db.commit()
     return {"reminders_sent": r.reminders_sent}
@@ -677,6 +679,10 @@ def nav_counts(p: Principal = Depends(view("dashboard")), db: Session = Depends(
         out["disputes"] = db.execute(select(func.count()).select_from(Dispute).where(Dispute.status != "decided")).scalar()
     if level(p, "access") != "none":
         out["access"] = db.execute(select(func.count()).select_from(AccessChangeRequest).where(AccessChangeRequest.status == "pending")).scalar()
+    if level(p, "orgs") != "none":
+        from app.models_admin import SupportTicket
+
+        out["support"] = db.execute(select(func.count()).select_from(SupportTicket).where(SupportTicket.status == "open")).scalar()
     return {k: v for k, v in out.items() if v}
 
 

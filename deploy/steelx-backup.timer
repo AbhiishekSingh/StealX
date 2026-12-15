@@ -1,0 +1,10 @@
+# /etc/systemd/system/steelx-backup.timer
+[Unit]
+Description=Back up the Steel Exchange database every night
+
+[Timer]
+OnCalendar=*-*-* 02:30:00 Asia/Kolkata
+Persistent=true
+
+[Install]
+WantedBy=timers.target

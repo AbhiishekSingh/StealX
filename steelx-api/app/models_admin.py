@@ -385,6 +385,7 @@ class Order(Base):
     hold_reason: Mapped[str | None] = mapped_column(String(255))
     dispatch: Mapped[dict | None] = mapped_column(JSONB)  # vehicle, LR no., qty, photos
     delivery_window_ends: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    window_reminded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     auto_accepted: Mapped[bool] = mapped_column(Boolean, default=False)
     created_at: Mapped[datetime] = _at()
     confirmed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
@@ -723,3 +724,50 @@ class JobRun(Base):
     started_at: Mapped[datetime] = _at()
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     retry_of: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    alerted: Mapped[bool] = mapped_column(Boolean, default=False)  # admins told it gave up after the last attempt
+
+
+class StockMovement(Base):
+    """Append-only: written by the stock_lines trigger (migration 0007), never by app code."""
+    __tablename__ = "stock_movements"
+    id: Mapped[uuid.UUID] = _id()
+    stock_line_id: Mapped[uuid.UUID] = _fk("stock_lines")
+    org_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), index=True)
+    warehouse_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True))
+    item_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True))
+    brand_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    old_qty: Mapped[float] = mapped_column(Numeric(14, 3))
+    new_qty: Mapped[float] = mapped_column(Numeric(14, 3))
+    delta: Mapped[float] = mapped_column(Numeric(14, 3))
+    reason: Mapped[str] = mapped_column(String(32))
+    ref: Mapped[str | None] = mapped_column(String(64))
+    actor: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    at: Mapped[datetime] = _at()
+
+
+class SupportTicket(Base):
+    __tablename__ = "support_tickets"
+    id: Mapped[uuid.UUID] = _id()
+    ticket_no: Mapped[str] = mapped_column(String(16), unique=True)
+    org_id: Mapped[uuid.UUID] = _fk("organisations")
+    raised_by: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"))
+    kind: Mapped[str] = mapped_column(String(16))  # question | problem | profile_change
+    subject: Mapped[str] = mapped_column(String(160))
+    status: Mapped[str] = mapped_column(String(16), default="open")  # open | waiting_company | resolved | closed
+    change: Mapped[dict | None] = mapped_column(JSONB)
+    change_status: Mapped[str | None] = mapped_column(String(16))  # requested | applied | declined
+    decided_by: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = _at()
+    updated_at: Mapped[datetime] = _at()
+
+
+class SupportMessage(Base):
+    """Append-only thread of a ticket."""
+    __tablename__ = "support_messages"
+    id: Mapped[uuid.UUID] = _id()
+    ticket_id: Mapped[uuid.UUID] = _fk("support_tickets")
+    side: Mapped[str] = mapped_column(String(12))  # company | support
+    by_user: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    body: Mapped[str] = mapped_column(Text)
+    at: Mapped[datetime] = _at()

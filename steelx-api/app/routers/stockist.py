@@ -15,12 +15,12 @@ from sqlalchemy.orm import Session
 
 from app import permissions
 from app.admin_common import bad, get_setting, mask_tail, need_reason, notify, rec
-from app.db import get_db
+from app.db import get_db, mark_stock_move
 from app.deps import ClientCtx, Principal, client_ctx
 from app.gst import clean, get_provider, gstin_problems, pan_matches_gstin
 from app.models import OrgStatus, OverrideEffect, Scope, User, UserPermissionOverride, UserRole, UserStatus
 from app.models_admin import (
-    Deal, Dispute, MasterRecord, Order, OrgItem, Payment, ProductChange, Quote, RateHistory, Requirement, StockLine,
+    Deal, Dispute, MasterRecord, Order, OrgItem, Payment, ProductChange, Quote, RateHistory, Requirement, StockLine, StockMovement,
     Warehouse, WarehouseService, WarehouseUser,
 )
 from app.security import decrypt, encrypt, utcnow
@@ -45,7 +45,8 @@ def context(p: Principal = Depends(stockist()), db: Session = Depends(get_db)):
         ("stock", "product.update"), ("approve", "product.approve"), ("show_price", "price.show"),
         ("quote", "price.negotiate"), ("negotiations", "negotiation.view"), ("deals", "deal.approve"),
         ("orders", "order.view"), ("dispatch", "dispatch.manage"), ("disputes", "dispute.respond"),
-        ("team", "staff.manage"), ("warehouses", "warehouse.manage"), ("view", "product.view"))}
+        ("team", "staff.manage"), ("warehouses", "warehouse.manage"), ("view", "product.view"),
+        ("profile", "company.view"), ("company_manage", "company.manage"), ("support", "support.raise"))}
     can["rates"] = can["stock"] and can["show_price"]
     whs = my_warehouses(db, p)
     return {
@@ -80,6 +81,9 @@ def _counts(db: Session, p: Principal, wh: set) -> dict:
     if p.perms.has("dispute.respond") or p.perms.has("deal.approve"):
         out["disputes"] = db.scalar(select(func.count()).select_from(Dispute).join(Order, Order.id == Dispute.order_id).where(
             Order.stockist_org_id == org, Dispute.status.in_(["open", "info_requested"]))) or 0
+    from app.routers.buyer import _support_waiting
+
+    out["support"] = _support_waiting(db, p.user.org_id)
     return out
 
 
@@ -720,6 +724,17 @@ def _apply(s: StockLine, new: dict, now, by, *, confirm: bool, rate_changed: boo
     s.version += 1
 
 
+@router.get("/stock/{lid}/movements")
+def movements(lid: uuid.UUID, p: Principal = Depends(stockist("product.view", "product.update", any_of=True)), ctx: ClientCtx = Depends(client_ctx),
+              db: Session = Depends(get_db)):
+    """Every quantity change of one line, newest first (append-only record, C10)."""
+    s = get_line(db, p, ctx, lid)
+    rows = db.execute(select(StockMovement).where(StockMovement.stock_line_id == s.id).order_by(StockMovement.at.desc()).limit(200)).scalars().all()
+    people = {u.id: u.full_name for u in db.execute(select(User).where(User.id.in_({r.actor for r in rows if r.actor}))).scalars()} if rows else {}
+    return [{"at": iso(r.at), "reason": r.reason, "ref": r.ref, "old_qty": f(r.old_qty), "new_qty": f(r.new_qty), "delta": f(r.delta),
+             "by": people.get(r.actor)} for r in rows]
+
+
 @router.post("/stock/{lid}/sold-out")
 def sold_out(lid: uuid.UUID, p: Principal = Depends(stockist("product.update")), ctx: ClientCtx = Depends(client_ctx),
              db: Session = Depends(get_db)):
@@ -737,6 +752,7 @@ def sold_out(lid: uuid.UUID, p: Principal = Depends(stockist("product.update")),
         db.commit()
         return {"status": "waiting_approval"}
     before = float(s.qty_mt)
+    mark_stock_move(db, "sold_out")
     _apply(s, {"qty_mt": held, "rate": float(s.rate), "show_price": s.show_price}, utcnow(), p.user.id, confirm=True, rate_changed=False)
     s.status = "sold_out"
     _history(db, s, db.get(Warehouse, s.warehouse_id), p.user.id, "manual")
@@ -909,6 +925,7 @@ def _pending_change(db: Session, p: Principal, ctx: ClientCtx, cid: uuid.UUID) -
 
 def _approve_one(db: Session, p: Principal, ctx: ClientCtx, c: ProductChange) -> None:
     now = utcnow()
+    mark_stock_move(db, "approved_change", f"{c.kind}:{str(c.submitted_by)[:8]}")
     w = db.get(Warehouse, c.warehouse_id)
     if c.kind == "new_line":
         if db.scalar(select(func.count()).select_from(StockLine).where(StockLine.warehouse_id == c.warehouse_id,

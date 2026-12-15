@@ -3,7 +3,7 @@ import { Plus, Search } from "lucide-react";
 import { useMemo, useState } from "react";
 
 import { Spark } from "../../admin/LineChart";
-import { Btn, Card, Drawer, Empty, Field, Note, Page, Segmented, State, Tabs, Toggle, act, ago, inr, num, qs, toast, useDialog, useLoad } from "../../admin/kit";
+import { Btn, Card, Drawer, Empty, Field, Note, Page, Segmented, State, Table, Tabs, Toggle, act, ago, inr, label, num, qs, toast, useDialog, useLoad, when } from "../../admin/kit";
 import { api, ApiError } from "../../lib/api";
 import { useStockist } from "../StockistShell";
 
@@ -36,6 +36,7 @@ export default function Stock() {
   const [bad, setBad] = useState<Record<string, string>>({});
   const [adding, setAdding] = useState(false);
   const dlg = useDialog();
+  const [moves, setMoves] = useState<{ id: string; name: string } | null>(null);
 
   const rows = useMemo(() => {
     const t = q.trim().toLowerCase();
@@ -128,6 +129,7 @@ export default function Stock() {
                       </td>
                       <td>{l.trend.length > 1 ? <Spark values={l.trend} /> : <span className="muted">—</span>}</td>
                       <td className="num">
+                        <Btn size="xs" tone="ghost" onClick={() => setMoves({ id: l.id, name: `${l.item}${l.brand ? ` · ${l.brand}` : ""}` })}>Movements</Btn>
                         {s.data!.can_update && l.status !== "sold_out" && (
                           <Btn size="xs" tone="ghost" onClick={async () => {
                             if (await dlg.confirm(`Mark ${l.item} (${l.brand ?? ""}) as sold out?`, l.held_mt ? `${num(l.held_mt, 1)} MT held for deals stays reserved.` : "Buyers won't see it until you add quantity again.", { confirm: "Mark sold out" })
@@ -166,6 +168,7 @@ export default function Stock() {
 
       {adding && m.data && <AddItem m={m.data} onClose={() => setAdding(false)} onDone={() => { setAdding(false); void s.reload(); reloadCtx(); }}
         canShow={!!s.data?.can_show_price} needsApproval={!!s.data?.needs_approval} defaultWh={wh === "all" ? ctx?.warehouses[0]?.id : wh} />}
+      {moves && <MovementsDrawer line={moves} onClose={() => setMoves(null)} />}
       {dlg.node}
     </Page>
   );
@@ -210,6 +213,29 @@ function AddItem({ m, onClose, onDone, canShow, needsApproval, defaultWh }: { m:
         <Toggle label="Show price to buyers" checked={f.show_price} disabled={!canShow} onChange={(v) => setF({ ...f, show_price: v })} />
         <span>Show price to buyers{!canShow && <small className="muted"> Your owner hasn't allowed this.</small>}</span>
       </label>
+    </Drawer>
+  );
+}
+
+const MOVE_TEXT: Record<string, string> = {
+  opening: "Opening balance", new_line: "Line added", stock_update: "Quantity updated", sold_out: "Marked sold out",
+  approved_change: "Approved change", dispatch: "Dispatched",
+};
+
+/** Every change to a line's quantity (append-only, written by the database). */
+export function MovementsDrawer({ line, onClose }: { line: { id: string; name: string }; onClose: () => void }) {
+  const m = useLoad<any[]>(`/api/v1/stockist/stock/${line.id}/movements`);
+  return (
+    <Drawer open title="Stock movements" sub={line.name} onClose={onClose}>
+      <State loading={m.loading && !m.data} error={m.error}>
+        <Table compact rows={m.data ?? []} empty="No movements yet" cols={[
+          { key: "at", label: "When", render: (x) => when(x.at) },
+          { key: "r", label: "What", render: (x) => <>{MOVE_TEXT[x.reason] ?? label(x.reason)}{x.ref && <small>{x.ref}</small>}</> },
+          { key: "d", label: "Change", num: true, render: (x) => <b className={x.delta < 0 ? "down" : "up"}>{x.delta > 0 ? "+" : ""}{num(x.delta, 2)} MT</b> },
+          { key: "n", label: "Quantity after", num: true, render: (x) => `${num(x.new_qty, 2)} MT` },
+          { key: "by", label: "By", render: (x) => x.by ?? "—" },
+        ]} />
+      </State>
     </Drawer>
   );
 }

@@ -3,8 +3,11 @@
 import type { ReactNode } from "react";
 
 import { useLoad } from "../../admin/kit";
+import type { ItemSpec } from "../../lib/itemSpec";
 
-export type Item = { id: string; name: string; category: string; product: string; grade: string | null; size: string | null; form: string | null; mine: boolean };
+export type Item = {
+  id: string; name: string; category: string; category_code: string; product: string; grade: string | null; size: string | null; form: string | null; mine: boolean;
+} & ItemSpec;
 export type Brand = { id: string; name: string; short: string };
 export type Address = { id: string; name: string; address: string; city: string; state: string };
 export type Masters = {

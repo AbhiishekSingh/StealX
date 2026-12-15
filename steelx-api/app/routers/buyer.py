@@ -13,7 +13,7 @@ Rules applied on the server:
 import uuid
 from datetime import date, datetime, timedelta
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session
@@ -22,7 +22,8 @@ from app import audit, permissions
 from app.admin_common import bad, get_setting, need_reason, notify, rec
 from app.db import SessionLocal, get_db
 from app.deps import ClientCtx, Principal, client_ctx, current_principal
-from app.models import AuditOutcome, Organisation, OrgStatus, OrgType, User, UserStatus
+from app.models import AuditEvent, AuditOutcome, Organisation, OrgStatus, OrgType, User, UserStatus
+from app.item_spec import UNITS, clean_values, missing_required, to_mt
 from app.models_admin import (
     CreditProfile, Deal, DealApproval, Document, EmiInstallment, Enquiry, MasterRecord, Order, OrgItem, Quote, RateHistory,
     Requirement, StockLine, Warehouse, WarehouseService,
@@ -64,12 +65,9 @@ def buyer(*codes: str, any_of: bool = False, trading: bool = True):
 
 
 def _nf(p: Principal, ctx: ClientCtx, entity: str, eid, owner=None) -> HTTPException:
-    if owner is not None and owner != p.user.org_id:
-        with SessionLocal() as s:
-            audit.record(s, "access.cross_org_denied", outcome=AuditOutcome.denied, actor_user_id=p.user.id, actor_org_id=p.user.org_id,
-                         entity_type=entity, entity_id=str(eid), ip=ctx.ip, user_agent=ctx.user_agent, meta={"owner_org": str(owner)})
-            s.commit()
-    return HTTPException(404, detail={"code": "not_found", "message": "We couldn't find that."})
+    from app.stockist_common import not_found
+
+    return not_found(p, ctx, entity, eid, owner)
 
 
 def _name(o: Organisation | None) -> str | None:
@@ -100,7 +98,8 @@ def context(p: Principal = Depends(buyer(trading=False)), db: Session = Depends(
     can = {k: p.perms.has(c) for k, c in (
         ("find", "product.view"), ("post", "requirement.post"), ("negotiate", "price.negotiate"), ("buy", "deal.buy_shown"),
         ("negotiations", "negotiation.view"), ("approve", "deal.approve"), ("orders", "order.view"), ("delivery", "delivery.respond"),
-        ("disputes", "dispute.respond"), ("credit", "credit.manage"), ("team", "staff.manage"))}
+        ("disputes", "dispute.respond"), ("credit", "credit.manage"), ("team", "staff.manage"),
+        ("profile", "company.view"), ("company_manage", "company.manage"), ("support", "support.raise"))}
     return {"org": {"id": str(org.id), "name": _name(org), "status": org.status.value, "city": org.city},
             "can": can, "verified": org.status == OrgStatus.active, "counts": _counts(db, p) if org.status == OrgStatus.active else {}}
 
@@ -149,7 +148,14 @@ def _counts(db: Session, p: Principal) -> dict:
         Order.buyer_org_id == org, Dispute.status.in_(["open", "info_requested"]))) or 0
     out["credit"] = db.scalar(select(func.count()).select_from(Document).where(Document.org_id == org, Document.requested_by_nbfc.isnot(None),
                                                                                Document.status.in_(["pending", "reupload"]))) or 0
+    out["support"] = _support_waiting(db, org)
     return out
+
+
+def _support_waiting(db: Session, org) -> int:
+    from app.models_admin import SupportTicket
+
+    return db.scalar(select(func.count()).select_from(SupportTicket).where(SupportTicket.org_id == org, SupportTicket.status == "waiting_company")) or 0
 
 
 @router.get("/masters")
@@ -160,7 +166,9 @@ def buyer_masters(p: Principal = Depends(buyer(trading=False)), db: Session = De
     reasons = [m for m in masters(db, "reason").values() if m.status == "active"]
     return {
         "items": [{"id": str(m.id), "name": m.name, "category": cats.get(m.data.get("category"), m.data.get("category")),
+                   "category_code": m.data.get("category"),
                    "product": m.data.get("product"), "grade": m.data.get("grade"), "size": m.data.get("size"), "form": m.data.get("form"),
+                   "spec": m.data.get("spec") or [], "grades": m.data.get("grades") or [], "weight": m.data.get("weight") or {"method": "none"},
                    "mine": m.id in bought} for m in items if m.status == "active"],
         "brands": [{"id": str(b.id), "name": b.name, "short": brand_name(b)} for b in sorted(masters(db, "manufacturer").values(), key=lambda m: m.sort) if b.status == "active"],
         "addresses": [{"id": str(w.id), "name": w.name, "address": w.address, "city": w.city, "state": w.state} for w in _addresses(db, p.user.org_id)],
@@ -301,7 +309,8 @@ def stockists_for(item_id: uuid.UUID, p: Principal = Depends(buyer("product.view
 class LineIn(BaseModel):
     item_id: uuid.UUID
     qty: float = Field(gt=0, le=100000)
-    unit: str = "MT"  # MT | KG
+    unit: str = "MT"  # MT | KG | PCS (pieces need the item's weight rule and its fields)
+    spec: dict = Field(default_factory=dict)  # values for the item's specification template
     grade: str | None = Field(default=None, max_length=80)
     rule_mode: str = "any"  # any | preferred | exclude | only
     brand_ids: list[uuid.UUID] = []
@@ -436,9 +445,21 @@ def _submit(db: Session, p: Principal, ctx: ClientCtx, e: Enquiry, target: Organ
         if not it or it.status != "active":
             raise bad(422, "bad_item", f"Item {i}: choose an item from the list.")
         unit = (ln.get("unit") or "MT").upper()
-        if unit not in ("MT", "KG"):
-            raise bad(422, "bad_unit", f"Item {i}: quantity must be in MT or kg.")
-        qty_mt = round(float(ln["qty"]) / (1000 if unit == "KG" else 1), 3)
+        if unit not in UNITS:
+            raise bad(422, "bad_unit", f"Item {i}: quantity must be in MT, kg or pieces.")
+        d = it.data or {}
+        values, problems = clean_values(d, ln.get("spec"))
+        if problems:
+            raise bad(422, "bad_spec", f"Item {i} ({it.name}): {problems[0]}")
+        need = missing_required(d, values, unit)
+        if need:
+            raise bad(422, "spec_needed", f"Item {i} ({it.name}): enter {', '.join(need)}.")
+        if ln.get("grade") and d.get("grades") and ln["grade"] not in d["grades"]:
+            raise bad(422, "bad_grade", f"Item {i} ({it.name}): choose a grade from the list.")
+        qty_mt, why = to_mt(d, float(ln["qty"]), unit, values)
+        if qty_mt is None:
+            raise bad(422, "weight_pending", f"Item {i} ({it.name}): weight pending. {why}")
+        ln = {**ln, "spec": values}
         if qty_mt < 0.1:
             raise bad(422, "qty_small", f"Item {i}: the smallest quantity is 0.1 MT (100 kg).")
         rule = _rule_ok(db, ln, brands)
@@ -448,13 +469,15 @@ def _submit(db: Session, p: Principal, ctx: ClientCtx, e: Enquiry, target: Organ
                       + (" (they don't deal in it or their minimum order is higher)." if not target else " request. Choose another stockist or post to all."))
         plan.append((i, it, unit, qty_mt, rule, reach, ln))
     for i, it, unit, qty_mt, rule, reach, ln in plan:
-        d = it.data or {}
+        d = it.data or {}  # the snapshot below doesn't change when the master changes later
         r = Requirement(ref=next_no("REQ"), enquiry_id=e.id, enquiry_no=e.enquiry_no, line_no=i, buyer_org_id=e.buyer_org_id,
                         kind="direct" if target else "post", target_org_id=target.id if target else None, item_id=it.id, qty_mt=qty_mt,
                         qty_unit=unit, city=e.city, state=e.state, required_by=e.required_by, open_until=open_until, status="open",
                         notified_count=len(reach), created_by=p.user.id, created_at=now,
                         spec={"item": it.name, "product": d.get("product"), "grade": ln.get("grade") or d.get("grade"), "size": d.get("size"),
-                              "form": d.get("form"), "qty": ln["qty"], "unit": unit},
+                              "form": d.get("form"), "qty": ln["qty"], "unit": unit, "values": ln.get("spec") or {},
+                              "fields": [{"key": f["key"], "label": f["label"], "unit": f.get("unit")} for f in d.get("spec") or []
+                                         if (ln.get("spec") or {}).get(f["key"]) not in (None, "")]},
                         manufacturer_rule=rule, services_wanted=e.services_wanted or [], address=e.address,
                         note=((ln.get("note") or "").strip() or None))
         db.add(r)
@@ -840,6 +863,59 @@ def post_to_all(rid: uuid.UUID, p: Principal = Depends(buyer("requirement.post")
     rec(db, p, ctx, "requirement.post_to_all", entity_type="requirement", entity_id=str(r.id), meta={"stockists": len(reach)})
     db.commit()
     return {"stockists_notified": len(reach)}
+
+
+HISTORY_TEXT = {
+    "enquiry.draft_saved": "Draft saved", "enquiry.submit": "Sent to stockists", "enquiry.close": "Enquiry closed",
+    "quote.counter": "You countered", "quote.decline": "You declined an offer", "requirement.close": "Item closed",
+    "requirement.extend": "Kept open longer", "requirement.post_to_all": "Sent to every stockist",
+}
+
+
+@router.get("/enquiries/{eid}/history")
+def enquiry_history(eid: uuid.UUID, p: Principal = Depends(buyer("negotiation.view", "requirement.post", any_of=True)),
+                    ctx: ClientCtx = Depends(client_ctx), db: Session = Depends(get_db)):
+    """Everything that happened to an enquiry, newest first: our actions (from the audit trail), stockists'
+    quotes and the deals made from it (v1.9: "recorded in the enquiry history")."""
+    e = _enq(db, p, ctx, eid)
+    reqs = {r.id: r for r in db.execute(select(Requirement).where(Requirement.enquiry_id == e.id)).scalars()}
+    label = {str(k): f"item {r.line_no}" for k, r in reqs.items()}
+    ids = [str(k) for k in reqs]
+    ev = db.execute(select(AuditEvent).where(
+        ((AuditEvent.entity_type == "enquiry") & (AuditEvent.entity_id == str(e.id)))
+        | ((AuditEvent.entity_type == "requirement") & (AuditEvent.entity_id.in_(ids or ["-"])))).order_by(AuditEvent.occurred_at)).scalars().all()
+    people = {u.id: u.full_name for u in db.execute(select(User).where(User.id.in_({x.actor_user_id for x in ev if x.actor_user_id}))).scalars()} if ev else {}
+    out, saved = [], 0
+    for x in ev:
+        if x.action == "enquiry.draft_saved":
+            saved += 1
+            if saved > 1:
+                continue  # one "draft started" line is enough
+        text = HISTORY_TEXT.get(x.action, x.action)
+        if x.action == "enquiry.draft_saved":
+            text = "Draft started"
+        detail = x.reason or None
+        if x.action == "enquiry.submit":
+            detail = f"{(x.meta or {}).get('stockists', 0)} stockist notifications"
+        if x.action == "quote.counter" and x.changes:
+            rate = (x.changes or {}).get("rate")
+            detail = f"₹{float(rate[-1] if isinstance(rate, list) else rate):,.0f}/MT" if rate else None
+        out.append({"at": iso(x.occurred_at), "who": people.get(x.actor_user_id), "text": text, "item": label.get(x.entity_id or ""), "detail": detail, "side": "buyer"})
+    if reqs:
+        orgs = {}
+        for q in db.execute(select(Quote).where(Quote.requirement_id.in_(list(reqs)), Quote.side == "stockist")).scalars():
+            o = orgs.get(q.stockist_org_id) or orgs.setdefault(q.stockist_org_id, db.get(Organisation, q.stockist_org_id))
+            out.append({"at": iso(q.created_at), "who": _name(o), "text": {"quote": "Quoted", "counter": "Countered", "accept": "Accepted your counter",
+                        "decline": "Declined"}.get(q.action, q.action), "item": label.get(str(q.requirement_id)),
+                        "detail": f"₹{float(q.rate):,.0f}/MT · {float(q.qty_mt):g} MT" if q.rate else None, "side": "stockist"})
+        for d in db.execute(select(Deal).where(Deal.requirement_id.in_(list(reqs)))).scalars():
+            out.append({"at": iso(d.agreed_at), "who": None, "text": f"Deal {d.deal_no} agreed", "item": label.get(str(d.requirement_id)),
+                        "detail": f"{float(d.qty_mt):g} MT at ₹{float(d.rate):,.0f}/MT", "side": "deal"})
+            if d.decided_at:
+                out.append({"at": iso(d.decided_at), "who": None, "text": f"Deal {d.deal_no} {d.status.replace('_', ' ')}",
+                            "item": label.get(str(d.requirement_id)), "detail": None, "side": "deal"})
+    out.sort(key=lambda r: r["at"] or "", reverse=True)
+    return out
 
 
 @router.get("/enquiries/{eid}")

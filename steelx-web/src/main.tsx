@@ -12,12 +12,12 @@ import "./buyer/buyer.css";
 
 import { StrictMode, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
-import { BrowserRouter, Link, Navigate, Route, Routes } from "react-router-dom";
+import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
 
-import { AuthLayout } from "./components/ui";
 import { AuthProvider, useAuth } from "./lib/auth";
 import CompanyLogin from "./pages/CompanyLogin";
 import Home from "./pages/Home";
+import Signup from "./pages/Signup";
 import Invite from "./pages/Invite";
 import { ForgotPassword, ResetPassword } from "./pages/Password";
 import StaffLogin from "./pages/StaffLogin";
@@ -50,6 +50,8 @@ import Find from "./buyer/pages/Find";
 import BEnquiries, { EnquiryPage as BEnquiryPage, ItemPage } from "./buyer/pages/Enquiries";
 import { Deals as BDeals, Orders as BOrders, Disputes as BDisputes } from "./buyer/pages/Trade";
 import { Credit, Team as BTeam } from "./buyer/pages/Company";
+import { Activity, Profile, Support as CompanySupport } from "./pages/company/CompanyPages";
+import SupportTickets from "./admin/pages/SupportTickets";
 
 function Private({ children }: { children: ReactNode }) {
   const { user, loading } = useAuth();
@@ -70,7 +72,7 @@ const ADMIN_ROUTES: [string, ReactNode][] = [
   ["users", <Users />], ["users/:id", <UserPage />], ["team", <TeamPage />], ["access", <Access />], ["settings", <Settings />],
   ["masters", <Masters />], ["stock", <Stock />], ["products", <Products />], ["requirements", <Requirements />], ["deals", <Deals />],
   ["orders", <Orders />], ["disputes", <Disputes />], ["commission", <Commission />], ["reports", <Reports />], ["audit", <Audit />],
-  ["notifications", <Notifications />], ["view-as", <ViewAs />], ["privacy", <Privacy />], ["health", <Health />],
+  ["support", <SupportTickets />], ["notifications", <Notifications />], ["view-as", <ViewAs />], ["privacy", <Privacy />], ["health", <Health />],
 ];
 
 function StockistOnly({ children }: { children: ReactNode }) {
@@ -84,7 +86,8 @@ function StockistOnly({ children }: { children: ReactNode }) {
 const STOCKIST_ROUTES: [string, ReactNode][] = [
   ["", <StockistHome />], ["stock", <StockToday />], ["rates", <Rates />], ["approvals", <Approvals />], ["warehouses", <Warehouses />],
   ["enquiries", <Enquiries />], ["enquiries/:id", <EnquiryPage />], ["deals", <SDeals />], ["orders", <SOrders />], ["disputes", <SDisputes />],
-  ["reports", <SReports />], ["team", <STeam />],
+  ["reports", <SReports />], ["team", <STeam />], ["profile", <Profile base="/stockist" />], ["activity", <Activity />],
+  ["support", <CompanySupport base="/stockist" />],
 ];
 
 // Unverified buyers get the shell too (with a notice): they can look around; the API refuses trading.
@@ -99,21 +102,13 @@ function BuyerOnly({ children }: { children: ReactNode }) {
 const BUYER_ROUTES: [string, ReactNode][] = [
   ["", <BuyerHome />], ["find", <Find />], ["enquiries", <BEnquiries />], ["enquiries/:id", <BEnquiryPage />], ["items/:rid", <ItemPage />],
   ["deals", <BDeals />], ["orders", <BOrders />], ["disputes", <BDisputes />], ["credit", <Credit />], ["team", <BTeam />],
+  ["profile", <Profile base="/buyer" />], ["activity", <Activity />], ["support", <CompanySupport base="/buyer" />],
 ];
 
 function GuestOnly({ children }: { children: ReactNode }) {
   const { user, loading } = useAuth();
   if (loading) return <div className="center">Loading…</div>;
   return user ? <Navigate to="/home" replace /> : <>{children}</>;
-}
-
-function SignupSoon() {
-  return (
-    <AuthLayout headline="Register your company." foot={<Link to="/login">Back to sign in</Link>}>
-      <h2>Coming soon</h2>
-      <Link to="/login" className="btn btn-quiet">Back to sign in</Link>
-    </AuthLayout>
-  );
 }
 
 createRoot(document.getElementById("root")!).render(
@@ -129,7 +124,7 @@ createRoot(document.getElementById("root")!).render(
           <Route path="/invite/:token" element={<Invite />} />
           <Route path="/forgot-password" element={<GuestOnly><ForgotPassword /></GuestOnly>} />
           <Route path="/reset-password/:token" element={<ResetPassword />} />
-          <Route path="/signup" element={<SignupSoon />} />
+          <Route path="/signup" element={<GuestOnly><Signup /></GuestOnly>} />
           <Route path="/home" element={<Private><Home /></Private>} />
           <Route path="/team" element={<Private><CompanyTeam /></Private>} />
           <Route path="/settings" element={<Private><CompanySettings /></Private>} />

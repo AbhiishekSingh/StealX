@@ -1,7 +1,12 @@
-"""Background jobs (SECURITY_AND_DATA_DESIGN §10). Each run is recorded in job_runs so System health
-can show running / failed / retried jobs and retry them. In AWS these run on Celery beat; locally:
+"""Background jobs (SECURITY_AND_DATA_DESIGN §10, control C08). Each run is recorded in job_runs so System
+health can show running / failed / retried jobs and retry them.
 
-    python -m app.jobs <job>        e.g. python -m app.jobs approver_reminders
+    python -m app.jobs --due        what the server runs every minute (systemd timer steelx-jobs.timer):
+                                    runs each job when its schedule says so, retries failures with a growing
+                                    wait, and alerts all Super admins once a job has used all its attempts
+    python -m app.jobs <job>        run one job now, e.g. python -m app.jobs approver_reminders
+
+Only one --due pass runs at a time (PostgreSQL advisory lock), so overlapping timers are harmless.
 """
 import sys
 import traceback
@@ -9,16 +14,17 @@ import uuid
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
 from app import audit
-from app.admin_common import get_setting, notify_org
+from app.admin_common import DEALS, PROFILE, alert_supers, get_setting, notify_org, order_link
 from app.db import SessionLocal
 from app.models import ActorType, User
 from app.models_admin import (
-    CommissionEntry, CommissionRule, Deal, Document, JobRun, LedgerEntry, MasterRecord, Order, Requirement, StockLine,
+    CommissionEntry, CommissionRule, Deal, Document, InboxItem, JobRun, LedgerEntry, MasterRecord, Order, Requirement, StockLine,
 )
+from app.models import OrgStatus, OrgType, Organisation
 from app.security import utcnow
 
 IST = ZoneInfo("Asia/Kolkata")
@@ -65,7 +71,7 @@ def approver_reminders(db: Session) -> dict:
             escalated += 1
         elif age >= remind_h and (not d.last_reminder_at or (now - d.last_reminder_at) > timedelta(hours=remind_h)):
             for org in silent:
-                notify_org(db, org, "deal_approval_reminder", f"Deal {d.deal_no} is waiting for your approval")
+                notify_org(db, org, "deal_approval_reminder", f"Deal {d.deal_no} is waiting for your approval", link=DEALS, perm="deal.approve")
             d.reminders_sent += 1
             d.last_reminder_at = now
             reminded += 1
@@ -73,12 +79,57 @@ def approver_reminders(db: Session) -> dict:
 
 
 def delivery_auto_accept(db: Session) -> dict:
+    """The buyer stayed silent through the acceptance window: the delivery counts as accepted."""
     now = utcnow()
     n = 0
     for o in db.execute(select(Order).where(Order.status == "delivered", Order.delivery_window_ends < now)).scalars():
         o.status, o.accepted_at, o.auto_accepted = "accepted", now, True
+        for org in (o.buyer_org_id, o.stockist_org_id):
+            notify_org(db, org, "delivery_auto_accepted", f"Order {o.order_no}: delivery accepted automatically",
+                       "The acceptance window ended without a dispute.", channels=("in_app",), link=order_link(o.id), perm="order.view")
         n += 1
     return {"auto_accepted": n}
+
+
+def delivery_window_reminder(db: Session) -> dict:
+    """Tell the Buyer owner a few hours before a delivery is accepted automatically."""
+    now = utcnow()
+    ahead = timedelta(hours=float(get_setting(db, "delivery_window_reminder_hours")))
+    n = 0
+    for o in db.execute(select(Order).where(Order.status == "delivered", Order.window_reminded_at.is_(None),
+                                            Order.delivery_window_ends > now, Order.delivery_window_ends <= now + ahead)).scalars():
+        left = max(1, round((o.delivery_window_ends - now).total_seconds() / 3600))
+        notify_org(db, o.buyer_org_id, "delivery_window_ending", f"Order {o.order_no}: accept or dispute within {left} h",
+                   "After that the delivery counts as accepted.", link=order_link(o.id), perm="delivery.respond")
+        o.window_reminded_at = now
+        n += 1
+    return {"reminded": n}
+
+
+def stock_reminder(db: Session) -> dict:
+    """Before the daily cutoff, remind stockists whose live lines aren't confirmed today (once a day per company)."""
+    now_ist = datetime.now(IST)
+    h, m = map(int, str(get_setting(db, "stock_cutoff_time")).split(":"))
+    cutoff = datetime(now_ist.year, now_ist.month, now_ist.day, h, m, tzinfo=IST)
+    lead = timedelta(minutes=float(get_setting(db, "stock_reminder_minutes")))
+    if not (cutoff - lead <= now_ist < cutoff):
+        return {"reminded": 0, "note": "Outside the reminder window"}
+    start = datetime(now_ist.year, now_ist.month, now_ist.day, tzinfo=IST)
+    stale = db.execute(select(StockLine.org_id, func.count()).join(Organisation, Organisation.id == StockLine.org_id)
+                       .where(StockLine.status == "live", Organisation.status == OrgStatus.active, Organisation.org_type == OrgType.stockist,
+                              func.coalesce(StockLine.qty_confirmed_at, StockLine.updated_at) < start)
+                       .group_by(StockLine.org_id)).all()
+    n = 0
+    for org_id, lines in stale:
+        told = db.scalar(select(func.count()).select_from(InboxItem).join(User, User.id == InboxItem.user_id)
+                         .where(User.org_id == org_id, InboxItem.kind == "stock_reminder", InboxItem.created_at >= start))
+        if told:
+            continue
+        notify_org(db, org_id, "stock_reminder", f"Confirm today's stock before {h:02d}:{m:02d}",
+                   f"{lines} stock line{'s' if lines != 1 else ''} not confirmed today. Unconfirmed lines are hidden from buyers after the cutoff.",
+                   link="/stockist/stock", perm="product.update")
+        n += 1
+    return {"reminded": n}
 
 
 def doc_expiry(db: Session) -> dict:
@@ -93,7 +144,7 @@ def doc_expiry(db: Session) -> dict:
             d.status = "expired"
             expired += 1
             notify_org(db, d.org_id, "document_expired", f"Your {d.doc_type.replace('_', ' ')} has expired",
-                       "Trading is paused until a new document is uploaded and approved.")
+                       "Trading is paused until a new document is uploaded and approved.", link=PROFILE)
             for u in db.execute(select(User).where(User.org_id == d.org_id)).scalars():
                 u.perm_version += 1
             continue
@@ -102,7 +153,7 @@ def doc_expiry(db: Session) -> dict:
             sent.append(max(due))
             d.reminders_sent = sent
             reminded += 1
-            notify_org(db, d.org_id, "document_expiring", f"Your {d.doc_type.replace('_', ' ')} expires in {left} days")
+            notify_org(db, d.org_id, "document_expiring", f"Your {d.doc_type.replace('_', ' ')} expires in {left} days", link=PROFILE)
     return {"reminded": reminded, "expired": expired}
 
 
@@ -158,12 +209,75 @@ def commission_accrue(db: Session) -> dict:
 
 JOBS = {
     "stock_cutoff": ("Daily stock cutoff", stock_cutoff),
+    "stock_reminder": ("Stock-update reminder before the cutoff", stock_reminder),
     "quote_expiry": ("Quote and requirement expiry", quote_expiry),
     "approver_reminders": ("Approver reminders and escalation", approver_reminders),
+    "delivery_window_reminder": ("Delivery window ending reminder", delivery_window_reminder),
     "delivery_auto_accept": ("Delivery auto-accept", delivery_auto_accept),
     "doc_expiry": ("Document expiry reminders", doc_expiry),
     "commission_accrue": ("Commission accrual", commission_accrue),
 }
+
+# How often each job runs on its own: minutes between runs, or a daily "HH:MM" (India time).
+SCHEDULE: dict[str, int | str] = {
+    "stock_cutoff": 15, "stock_reminder": 15, "quote_expiry": 15, "approver_reminders": 60,
+    "delivery_window_reminder": 30, "delivery_auto_accept": 15, "doc_expiry": "06:30", "commission_accrue": 60,
+}
+LOCK_KEY = 71300001  # PostgreSQL advisory lock: one --due pass at a time
+
+
+def backoff(attempt: int) -> timedelta:
+    """Wait before the next attempt: 5, 10, 20, 40 … minutes."""
+    return timedelta(minutes=5 * 2 ** (attempt - 1))
+
+
+def _due(job: str, last: JobRun | None, now: datetime) -> bool:
+    every = SCHEDULE[job]
+    if isinstance(every, int):
+        return last is None or now - last.started_at >= timedelta(minutes=every)
+    h, m = map(int, every.split(":"))
+    ist = now.astimezone(IST)
+    at = datetime(ist.year, ist.month, ist.day, h, m, tzinfo=IST)
+    return ist >= at and (last is None or last.started_at < at)
+
+
+def run_due(now: datetime | None = None) -> list[dict]:
+    """One scheduler pass. Returns what it did (for the log)."""
+    now = now or utcnow()
+    done = []
+    with SessionLocal() as lock:
+        if not lock.execute(text("SELECT pg_try_advisory_lock(:k)"), {"k": LOCK_KEY}).scalar():
+            return [{"note": "another pass is running"}]
+        try:
+            max_attempts = int(get_setting(lock, "job_max_attempts"))
+            for job in JOBS:
+                last = lock.execute(select(JobRun).where(JobRun.job == job).order_by(JobRun.started_at.desc()).limit(1)).scalar()
+                if last and last.status == "running" and now - last.started_at < timedelta(hours=1):
+                    continue  # still going (or stuck for under an hour)
+                if last and last.status == "failed":
+                    if last.attempt < max_attempts:
+                        if now - (last.finished_at or last.started_at) >= backoff(last.attempt):
+                            r = run_job(job, "retry", retry_of=last.id, attempt=last.attempt + 1)
+                            done.append({"job": job, "trigger": "retry", "attempt": r.attempt, "status": r.status})
+                        continue
+                    if not last.alerted:  # gave up: tell the Super admins once ("dead letter")
+                        with SessionLocal() as db:
+                            alert_supers(db, f"Background job failed {last.attempt} times: {JOBS[job][0]}",
+                                         (last.error or "")[:300], "/admin/health", kind="job_failed")
+                            db.get(JobRun, last.id).alerted = True
+                            _audit(db, f"{job}.gave_up", {"attempts": last.attempt})
+                            db.commit()
+                        done.append({"job": job, "alerted": True})
+                    if not _due(job, last, now):
+                        continue
+                elif not _due(job, last, now):
+                    continue
+                r = run_job(job, "schedule")
+                done.append({"job": job, "trigger": "schedule", "status": r.status})
+        finally:
+            lock.execute(text("SELECT pg_advisory_unlock(:k)"), {"k": LOCK_KEY})
+            lock.commit()
+    return done
 
 
 def run_job(name: str, trigger: str = "schedule", retry_of: uuid.UUID | None = None, attempt: int = 1) -> JobRun:
@@ -192,6 +306,10 @@ def run_job(name: str, trigger: str = "schedule", retry_of: uuid.UUID | None = N
 
 
 if __name__ == "__main__":
+    if sys.argv[1:] == ["--due"]:
+        for line in run_due():
+            print(line)
+        sys.exit(0)
     for job in (sys.argv[1:] or list(JOBS)):
         r = run_job(job, "manual")
         print(f"{job}: {r.status} {r.result or r.error}")

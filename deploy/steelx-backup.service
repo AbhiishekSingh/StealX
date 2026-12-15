@@ -1,0 +1,9 @@
+# /etc/systemd/system/steelx-backup.service
+[Unit]
+Description=Steel Exchange nightly database backup
+After=postgresql.service
+
+[Service]
+Type=oneshot
+User=postgres
+ExecStart=/var/www/steelx/StealX/deploy/steelx-backup.sh

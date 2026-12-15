@@ -16,7 +16,8 @@ from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session
 
 from app import storage
-from app.admin_common import bad, export, get_setting, need_reason, notify, notify_org, rec
+from app.db import mark_stock_move
+from app.admin_common import DEALS, bad, export, get_setting, need_reason, notify, notify_org, order_link, rec
 from app.db import get_db
 from app.deps import ClientCtx, Principal, client_ctx
 from app.models import Organisation, User
@@ -280,7 +281,8 @@ def send_quote(rid: uuid.UUID, body: QuoteIn, p: Principal = Depends(stockist("p
     org_name = _org_name(p.user.org)
     notify_org(db, r.buyer_org_id, "quote_received" if action == "quote" else "counter_offer",
                f"{'Quote' if action == 'quote' else 'Counter-offer'} from {org_name} for {item.name}",
-               f"₹{base:,.0f}/MT + GST, {body.qty_mt:g} MT, {brand_name(brand)}. {_enq_label(r)}.", channels=("in_app",))
+               f"₹{base:,.0f}/MT + GST, {body.qty_mt:g} MT, {brand_name(brand)}. {_enq_label(r)}.", channels=("in_app",),
+               link=f"/buyer/items/{r.id}", perm="negotiation.view")
     db.commit()
     return {"id": str(qte.id), "action": action, "rate": base, "valid_until": iso(valid_until),
             "breakup": breakup(db, base, body.qty_mt, services)}
@@ -342,7 +344,7 @@ def approve_deal(did: uuid.UUID, p: Principal = Depends(stockist("deal.approve")
     if d.buyer_decision == "approved":
         order = both_approved(db, d, now)
     else:
-        notify_org(db, d.buyer_org_id, "deal_approval", f"Deal {d.deal_no} approved by the stockist", "It needs your approval.", channels=("in_app",))
+        notify_org(db, d.buyer_org_id, "deal_approval", f"Deal {d.deal_no} approved by the stockist", "It needs your approval.", channels=("in_app",), link=DEALS, perm="deal.approve")
     rec(db, p, ctx, "deal.approve", entity_type="deal", entity_id=str(d.id), changes={"stockist_decision": ["pending", "approved"]},
         meta={"order": order.order_no if order else None})
     db.commit()
@@ -367,7 +369,8 @@ def reject_deal(did: uuid.UUID, body: ReasonIn, p: Principal = Depends(stockist(
     _release(db, d)
     reopened = reopen_if_open(db, d)
     rec(db, p, ctx, "deal.reject", entity_type="deal", entity_id=str(d.id), reason=reason, meta={"reopened": reopened})
-    notify_org(db, d.buyer_org_id, "deal_rejected", f"Deal {d.deal_no} rejected by the stockist", f"Reason: {reason}.", channels=("in_app",))
+    notify_org(db, d.buyer_org_id, "deal_rejected", f"Deal {d.deal_no} rejected by the stockist", f"Reason: {reason}.", channels=("in_app",),
+              link="/buyer/deals?tab=decided", perm="negotiation.view")
     db.commit()
     return {"status": "rejected", "negotiation_reopened": reopened}
 
@@ -387,7 +390,8 @@ def cancel_order(oid: uuid.UUID, body: ReasonIn, p: Principal = Depends(stockist
         c = Cancellation(order_id=o.id, requested_side="stockist", reason=reason[:120], stockist_agreed=True)
         db.add(c)
         msg = "requested"
-        notify_org(db, o.buyer_org_id, "cancel_request", f"Stockist asks to cancel order {o.order_no}", f"Reason: {reason}.", channels=("in_app",))
+        notify_org(db, o.buyer_org_id, "cancel_request", f"Stockist asks to cancel order {o.order_no}", f"Reason: {reason}.", channels=("in_app",),
+                   link=order_link(o.id), perm="deal.approve")
     else:
         if c.stockist_agreed:
             raise bad(409, "already_requested", "You already asked to cancel. Waiting for the buyer owner.")
@@ -397,7 +401,8 @@ def cancel_order(oid: uuid.UUID, body: ReasonIn, p: Principal = Depends(stockist
         d = db.get(Deal, o.deal_id)
         _release(db, d)
         msg = "cancelled"
-        notify_org(db, o.buyer_org_id, "order_cancelled", f"Order {o.order_no} cancelled", "Both owners agreed.", channels=("in_app",))
+        notify_org(db, o.buyer_org_id, "order_cancelled", f"Order {o.order_no} cancelled", "Both owners agreed.", channels=("in_app",),
+                   link=order_link(o.id), perm="order.view")
     rec(db, p, ctx, "order.cancel_" + msg, entity_type="order", entity_id=str(o.id), reason=reason)
     db.commit()
     return {"result": msg}
@@ -553,6 +558,7 @@ def dispatch(oid: uuid.UUID, qty_mt: float = Form(...), vehicle_no: str = Form(.
     # stock leaves the warehouse: quantity and the held amount both go down
     if d.stock_line_id:
         s = db.get(StockLine, d.stock_line_id)
+        mark_stock_move(db, "dispatch", o.order_no)
         s.qty_mt = max(0, float(s.qty_mt) - qty_mt)
         s.held_mt = max(0, float(s.held_mt) - qty_mt)
         d.held_mt = max(0, float(d.held_mt or 0) - qty_mt)
@@ -566,7 +572,7 @@ def dispatch(oid: uuid.UUID, qty_mt: float = Form(...), vehicle_no: str = Form(.
         meta={"files": [s_["sha256"] for s_ in stored] + [wb["sha256"]]})
     notify_org(db, o.buyer_org_id, "dispatched", f"Order {o.order_no}: {qty_mt:g} MT dispatched",
                f"Vehicle {v}" + (f", LR {x.lr_no}" if x.lr_no else "") + ("." if full else f". {round(remaining - qty_mt, 3):g} MT still to come."),
-               channels=("in_app",))
+               channels=("in_app",), link=order_link(o.id), perm="order.view")
     db.commit()
     return {"seq": seq, "full": full, "remaining_mt": round(remaining - qty_mt, 3)}
 

@@ -20,7 +20,16 @@ uvicorn app.main:app --reload --port 8000                # API docs: http://loca
 createdb steelx_test
 STEELX_DATABASE_URL=postgresql+psycopg://postgres:postgres@localhost:5432/steelx_test pytest -q
 ```
-Each test rebuilds the database from the migrations, so tests never touch your dev data. 65 tests: 31 login, 34 system admin.
+Each test rebuilds the database from the migrations, so tests never touch your dev data. 152 tests (login, system admin,
+stockist, buyer, jobs, item master, company pages, sign-up).
+
+Row-level security (migration 0007) is skipped by PostgreSQL superusers, so run the suite once as an ordinary role
+that owns the test database, as on the server:
+
+```bash
+psql -c "CREATE ROLE steelx_app LOGIN" -c "CREATE DATABASE steelx_rls OWNER steelx_app"
+STEELX_DATABASE_URL="postgresql+psycopg://steelx_app@/steelx_rls?host=/tmp/pg" pytest -q
+```
 
 ## Demo accounts (`--demo`, development only)
 

@@ -122,6 +122,28 @@ curl -sk -o /dev/null -w "%{http_code}\n" --resolve steelx.q1ssl.com:443:127.0.0
 ```
 Then open **https://steelx.q1ssl.com/admin/login** and use your invite link.
 
+## 9. Background jobs and nightly backup (one time)
+Jobs (stock cutoff, reminders, quote expiry, delivery auto-accept, document expiry, commission) run every minute
+from a systemd timer; failures retry with a growing wait and then alert all Super admins. The database is backed
+up every night at 02:30 India time to `/var/backups/steelx` (14 days kept).
+```bash
+cd /var/www/steelx/StealX
+cp deploy/steelx-jobs.service deploy/steelx-jobs.timer deploy/steelx-backup.service deploy/steelx-backup.timer /etc/systemd/system/
+mkdir -p /var/backups/steelx && chown postgres:postgres /var/backups/steelx && chmod 700 /var/backups/steelx
+chmod +x deploy/steelx-backup.sh
+systemctl daemon-reload
+systemctl enable --now steelx-jobs.timer steelx-backup.timer
+systemctl list-timers 'steelx-*'                        # both listed with a next run time
+systemctl start steelx-backup.service && journalctl -u steelx-backup -n 5 --no-pager   # first backup now: "Backup OK"
+```
+Backups on the same disk don't survive a lost server: copy `/var/backups/steelx` elsewhere regularly.
+
+**Row-level security needs a normal database role.** The app's role must own the tables and must not be a
+superuser (a superuser skips the company filter). Check once:
+```bash
+sudo -u postgres psql -Atc "SELECT rolname, rolsuper FROM pg_roles WHERE rolname = 'steelx'"   # expect: steelx|f
+```
+
 ## Update to a new version (after every `git push` from your PC)
 ```bash
 cd /var/www/steelx/StealX && git pull
@@ -139,7 +161,9 @@ No Nginx reload is needed for updates.
 | Restart API | `systemctl restart steelx-api` |
 | Health | `curl -s http://127.0.0.1:7130/api/health` |
 | Database shell | `sudo -u postgres psql steelx` |
-| Backup database | `sudo -u postgres pg_dump -Fc steelx > /root/steelx-$(date +%F).dump` (only this database) |
+| Backup database now | `systemctl start steelx-backup.service` (nightly by timer; files in `/var/backups/steelx`) |
+| Jobs log | `journalctl -u steelx-jobs -n 50 --no-pager` · System health page shows each job |
+| Run one job now | `cd steelx-api && sudo -u steelx .venv/bin/python -m app.jobs stock_reminder` |
 | Add another admin | In the app: Admin team (needs a second Super admin's approval) |
 
 ## Not live yet (by design)
@@ -149,7 +173,8 @@ No Nginx reload is needed for updates.
 
 ## Remove completely
 ```bash
-systemctl disable --now steelx-api && rm /etc/systemd/system/steelx-api.service && systemctl daemon-reload
+systemctl disable --now steelx-api steelx-jobs.timer steelx-backup.timer
+rm /etc/systemd/system/steelx-api.service /etc/systemd/system/steelx-jobs.* /etc/systemd/system/steelx-backup.* && systemctl daemon-reload
 rm /etc/nginx/conf.d/steelx-platform.conf && nginx -t && systemctl reload nginx
 sudo -u postgres psql -c "DROP DATABASE steelx;" -c "DROP ROLE steelx;"   # only SteelX's own; the PostgreSQL server stays
 rm -rf /var/lib/steelx /var/www/steelx

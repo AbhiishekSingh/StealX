@@ -2,7 +2,7 @@
 // grouped sidebar with counts, breadcrumbs, notifications. Links show only what this person may do;
 // the API enforces every right regardless.
 import {
-  Bell, ChevronRight, ClipboardList, FileBarChart2, Gavel, Handshake, LayoutDashboard, LogOut, Package, PackageCheck,
+  Bell, Building2, ChevronRight, ClipboardList, History, LifeBuoy, FileBarChart2, Gavel, Handshake, LayoutDashboard, LogOut, Package, PackageCheck,
   PanelLeftClose, PanelLeftOpen, SlidersHorizontal, Tags, Truck, Users, Warehouse, type LucideIcon,
 } from "lucide-react";
 import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from "react";
@@ -35,7 +35,8 @@ const NAV: { group: string; items: [string, string, string, LucideIcon, string][
     ["approvals", "Stock approvals", "/stockist/approvals", PackageCheck, "stock"], ["warehouses", "Warehouses", "/stockist/warehouses", Warehouse, "view"]] },
   { group: "Trade", items: [["enquiries", "Enquiries & quotes", "/stockist/enquiries", ClipboardList, "negotiations"], ["deals", "Deal approvals", "/stockist/deals", Handshake, "deals"],
     ["orders", "Orders & dispatch", "/stockist/orders", Truck, "orders"], ["disputes", "Disputes", "/stockist/disputes", Gavel, "disputes"]] },
-  { group: "Company", items: [["reports", "Reports", "/stockist/reports", FileBarChart2, "view"], ["team", "Team", "/stockist/team", Users, "team"]] },
+  { group: "Company", items: [["reports", "Reports", "/stockist/reports", FileBarChart2, "view"], ["team", "Team", "/stockist/team", Users, "team"],
+    ["profile", "Company profile", "/stockist/profile", Building2, "profile"], ["support", "Help & support", "/stockist/support", LifeBuoy, "support"]] },
 ];
 const HOT = new Set(["deals", "orders", "disputes"]);
 
@@ -144,6 +145,7 @@ export default function StockistShell({ children }: { children: ReactNode }) {
                 <div className="pop menu-pop" role="menu">
                   <div style={{ padding: "8px 10px 10px" }}><b>{user.full_name}</b><div className="muted small">{roleName}, {user.org.name}</div></div>
                   <hr />
+                  <Link to="/stockist/activity" role="menuitem"><History size={15} /> My activity</Link>
                   <Link to="/settings" role="menuitem"><SlidersHorizontal size={15} /> Settings and appearance</Link>
                   <button role="menuitem" onClick={toggleNav}>{collapsed ? <PanelLeftOpen size={15} /> : <PanelLeftClose size={15} />} {collapsed ? "Expand" : "Collapse"} sidebar</button>
                   <hr />

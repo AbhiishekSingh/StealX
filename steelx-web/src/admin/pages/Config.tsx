@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { useLocation } from "react-router-dom";
 
 import { Appearance } from "../../components/Appearance";
+import { METHOD_TEXT, slug, toMt, type SpecField, type Weight } from "../../lib/itemSpec";
 import { useAuth } from "../../lib/auth";
 import { act, Badge, Btn, Field, label, Modal, Page, State, Table, Tabs, useLoad, when } from "../kit";
 
@@ -138,7 +139,7 @@ function MasterModal({ kind, rec, onClose, onDone }: { kind: Kind; rec: Row; onC
     unit: useLoad<Row[]>("/api/v1/admin/masters?kind=unit&include_inactive=false").data,
   };
   return (
-    <Modal open title={rec.id ? `Edit ${rec.name}` : `Add to ${kind.label.toLowerCase()}`} onClose={onClose}>
+    <Modal open wide={kind.kind === "item"} title={rec.id ? `Edit ${rec.name}` : `Add to ${kind.label.toLowerCase()}`} onClose={onClose}>
       <Field label="Name"><input className="ainput" value={name} onChange={(e) => setName(e.target.value)} /></Field>
       <div className="grid2" style={{ marginTop: 12 }}>
         {kind.fields.map((f) => {
@@ -151,6 +152,7 @@ function MasterModal({ kind, rec, onClose, onDone }: { kind: Kind; rec: Row; onC
         })}
         {rec.id && <Field label="Status"><select className="aselect" value={status} onChange={(e) => setStatus(e.target.value)}><option value="active">Active</option><option value="inactive">Inactive</option></select></Field>}
       </div>
+      {kind.kind === "item" && <ItemSpecEditor data={data} setData={setData} isNew={!rec.id} />}
       <Field label="Reason"><input className="ainput" value={reason} onChange={(e) => setReason(e.target.value)} /></Field>
       <div className="modal-actions">
         <button className="btn btn-quiet sm" onClick={onClose}>Cancel</button>
@@ -161,5 +163,74 @@ function MasterModal({ kind, rec, onClose, onDone }: { kind: Kind; rec: Row; onC
         }}>Save</Btn>
       </div>
     </Modal>
+  );
+}
+
+/** Specification template, grades and weight rule of an item, with a live preview of the enquiry line. */
+function ItemSpecEditor({ data, setData, isNew }: { data: Row; setData: (d: Row) => void; isNew: boolean }) {
+  const [pv, setPv] = useState<Record<string, string>>({});
+  const [qty, setQty] = useState("10");
+  const [unit, setUnit] = useState("PCS");
+  if (isNew && !data.spec) {
+    return <p className="muted small" style={{ marginTop: 12 }}>The specification template, grades and weight start from the category's defaults when you save. Edit them afterwards.</p>;
+  }
+  const spec: SpecField[] = data.spec ?? [];
+  const w: Weight = data.weight ?? { method: "none" };
+  const setSpec = (v: SpecField[]) => setData({ ...data, spec: v });
+  const setField = (i: number, patch: Partial<SpecField>) => setSpec(spec.map((f, j) => (j === i ? { ...f, ...patch } : f)));
+  const [t, why] = toMt({ spec, grades: data.grades ?? [], weight: w }, Number(qty), unit, pv);
+  return (
+    <div className="item-spec">
+      <h3 className="section-title">Specification fields <small>what buyers fill on an enquiry line, in order; quantity is always last</small></h3>
+      <div className="atable-wrap"><table className="atable compact">
+        <thead><tr><th>Field</th><th>Unit</th><th>Type</th><th>Options / range</th><th>Required</th><th /></tr></thead>
+        <tbody>
+          {spec.map((f, i) => (
+            <tr key={i}>
+              <td><input className="ainput" value={f.label} aria-label="Field name" onChange={(e) => setField(i, { label: e.target.value, ...(f.key?.startsWith("x_") || !f.key ? { key: "x_" + slug(e.target.value) } : {}) })} /></td>
+              <td><input className="ainput" style={{ width: 70 }} value={f.unit ?? ""} aria-label="Unit" onChange={(e) => setField(i, { unit: e.target.value || null })} /></td>
+              <td><select className="aselect" value={f.type} aria-label="Type" onChange={(e) => setField(i, { type: e.target.value as SpecField["type"] })}>
+                <option value="number">Number</option><option value="choice">Choice</option><option value="text">Text</option></select></td>
+              <td>{f.type === "choice"
+                ? <input className="ainput" value={(f.options ?? []).join(", ")} placeholder="12, 6" aria-label="Options" onChange={(e) => setField(i, { options: e.target.value.split(",").map((x) => x.trim()).filter(Boolean) })} />
+                : f.type === "number" ? <span style={{ display: "flex", gap: 6 }}>
+                  <input className="ainput" style={{ width: 80 }} type="number" placeholder="min" value={f.min ?? ""} aria-label="Minimum" onChange={(e) => setField(i, { min: e.target.value === "" ? null : Number(e.target.value) })} />
+                  <input className="ainput" style={{ width: 80 }} type="number" placeholder="max" value={f.max ?? ""} aria-label="Maximum" onChange={(e) => setField(i, { max: e.target.value === "" ? null : Number(e.target.value) })} /></span>
+                : <span className="muted">—</span>}</td>
+              <td><select className="aselect" value={f.required} aria-label="Required" onChange={(e) => setField(i, { required: e.target.value as SpecField["required"] })}>
+                <option value="always">Always</option><option value="pcs">Only for pieces</option><option value="optional">Optional</option></select></td>
+              <td><Btn size="xs" tone="ghost" onClick={() => setSpec(spec.filter((_, j) => j !== i))}>Remove</Btn></td>
+            </tr>
+          ))}
+          <tr className="qty-row"><td><b>Quantity</b></td><td>MT / kg / pcs</td><td>Number</td><td>Tonnes shown beside it</td><td>Always</td><td /></tr>
+        </tbody>
+      </table></div>
+      <p><Btn size="xs" onClick={() => setSpec([...spec, { key: "x_field_" + (spec.length + 1), label: "", type: "number", unit: null, required: "optional" }])}>Add field</Btn></p>
+      <div className="grid3">
+        <Field label="Grades buyers can ask for" hint="Comma separated"><input className="ainput" value={(data.grades ?? []).join(", ")}
+          onChange={(e) => setData({ ...data, grades: e.target.value.split(",").map((x) => x.trim()).filter(Boolean) })} /></Field>
+        <Field label="Weight rule"><select className="aselect" value={w.method} onChange={(e) => setData({ ...data, weight: { ...w, method: e.target.value } })}>
+          {Object.entries(METHOD_TEXT).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></Field>
+        {w.method === "per_m" && <Field label="Weight (kg per metre)" hint="IS 808 / IS 1786 value; verify before go-live"><input className="ainput" type="number" step="0.001" value={w.kg_per_m ?? ""}
+          onChange={(e) => setData({ ...data, weight: { ...w, kg_per_m: Number(e.target.value) || undefined } })} /></Field>}
+        {w.method === "per_m" && <Field label="Mill length (m)" hint="Used when the buyer leaves length empty"><input className="ainput" type="number" value={w.mill_length_m ?? ""}
+          onChange={(e) => setData({ ...data, weight: { ...w, mill_length_m: Number(e.target.value) || undefined } })} /></Field>}
+        {w.method === "plate" && <Field label="Thickness (mm)"><input className="ainput" type="number" value={w.thickness_mm ?? ""}
+          onChange={(e) => setData({ ...data, weight: { ...w, thickness_mm: Number(e.target.value) || undefined } })} /></Field>}
+      </div>
+      <div className="spec-preview">
+        <b>Preview of the enquiry line</b>
+        <div className="spec-preview-row">
+          {spec.map((f, i) => (
+            <label key={i} className="afield"><span>{f.label || "…"}{f.unit ? ` (${f.unit})` : ""}{f.required === "always" ? " *" : f.required === "pcs" ? " (pcs)" : ""}</span>
+              {f.type === "choice" ? <select className="aselect" value={pv[f.key] ?? ""} onChange={(e) => setPv({ ...pv, [f.key]: e.target.value })}><option value="" />{(f.options ?? []).map((o) => <option key={o}>{o}</option>)}</select>
+                : <input className="ainput" value={pv[f.key] ?? ""} onChange={(e) => setPv({ ...pv, [f.key]: e.target.value })} />}</label>
+          ))}
+          <label className="afield qty"><span>Quantity</span><input className="ainput" value={qty} onChange={(e) => setQty(e.target.value)} /></label>
+          <label className="afield"><span>Unit</span><select className="aselect" value={unit} onChange={(e) => setUnit(e.target.value)}><option>MT</option><option>KG</option><option value="PCS">Pcs</option></select></label>
+          <span className="spec-ton">{t !== null ? `= ${t} MT` : <span className="badge warn">{why ?? "Weight pending"}</span>}</span>
+        </div>
+      </div>
+    </div>
   );
 }

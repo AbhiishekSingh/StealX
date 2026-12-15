@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 
 from app import storage
 from app.admin_common import (
+    PROFILE,
     get_setting, jsonable, manage, need_reason, notify_org, rec, set_setting, view, bad,
 )
 from app.db import get_db
@@ -147,7 +148,7 @@ def doc_approve(doc_id: uuid.UUID, body: DocDecision, p: Principal = Depends(man
         meta={"type": d.doc_type, "org": str(d.org_id), "version": d.current_version})
     for u in db.execute(select(User).where(User.org_id == d.org_id)).scalars():
         u.perm_version += 1  # lifts any trading pause caused by an expired document
-    notify_org(db, d.org_id, "document_approved", f"{t.name if t else d.doc_type} approved")
+    notify_org(db, d.org_id, "document_approved", f"{t.name if t else d.doc_type} approved", link=PROFILE)
     db.commit()
     return {"status": "approved"}
 
@@ -161,7 +162,7 @@ def doc_reject(doc_id: uuid.UUID, body: DocDecision, p: Principal = Depends(mana
     reason = need_reason(body.reason, "rejecting")
     old = _decide(db, d, p, "rejected", reason, body.note)
     rec(db, p, ctx, "document.reject", entity_type="document", entity_id=d.id, reason=reason, changes={"status": [old, "rejected"]})
-    notify_org(db, d.org_id, "document_rejected", "A document was rejected", f"Reason: {reason}. {body.note or ''}")
+    notify_org(db, d.org_id, "document_rejected", "A document was rejected", f"Reason: {reason}. {body.note or ''}", link=PROFILE)
     db.commit()
     return {"status": "rejected"}
 
@@ -176,7 +177,7 @@ def doc_reupload(doc_id: uuid.UUID, body: DocDecision, p: Principal = Depends(ma
     old = _decide(db, d, p, "reupload", body.reason, note)
     rec(db, p, ctx, "document.reupload_requested", entity_type="document", entity_id=d.id, reason=note,
         changes={"status": [old, "reupload"]})
-    notify_org(db, d.org_id, "document_reupload", "Please upload a document again", note)
+    notify_org(db, d.org_id, "document_reupload", "Please upload a document again", note, link=PROFILE)
     db.commit()
     return {"status": "reupload"}
 
@@ -287,6 +288,21 @@ class MasterIn(BaseModel):
     reason: str = Field(max_length=255)
 
 
+def _item_data(kind: str, data: dict, code: str | None) -> dict:
+    """Items carry a specification template, grades and a weight rule. A new item starts from its category's
+    defaults; every save is checked so enquiries can't break on a bad template."""
+    if kind != "item":
+        return data
+    from app.item_spec import check_item_data, defaults_for
+
+    if "spec" not in data:
+        data = {**data, **defaults_for(data.get("category"), code)}
+    problems = check_item_data(data)
+    if problems:
+        raise bad(422, "bad_item_spec", problems[0], problems=problems)
+    return data
+
+
 @router.post("/masters")
 def create_master(body: MasterIn, p: Principal = Depends(manage("masters")), db: Session = Depends(get_db),
                   ctx: ClientCtx = Depends(client_ctx)):
@@ -296,7 +312,8 @@ def create_master(body: MasterIn, p: Principal = Depends(manage("masters")), db:
     code = (body.code or "".join(c if c.isalnum() else "_" for c in body.name.lower()).strip("_"))[:80]
     if db.execute(select(MasterRecord).where(MasterRecord.kind == body.kind, MasterRecord.code == code)).scalar():
         raise bad(409, "duplicate", "An entry with this code already exists.")
-    m = MasterRecord(kind=body.kind, code=code, name=body.name.strip(), data=body.data, status="active", updated_by=p.user.id)
+    data = _item_data(body.kind, body.data, code)
+    m = MasterRecord(kind=body.kind, code=code, name=body.name.strip(), data=data, status="active", updated_by=p.user.id)
     db.add(m)
     db.flush()
     db.add(MasterVersion(record_id=m.id, version=1, name=m.name, data=m.data, status=m.status, changed_by=p.user.id, reason=reason))
@@ -313,6 +330,7 @@ def update_master(record_id: uuid.UUID, body: MasterIn, p: Principal = Depends(m
     if not m:
         raise bad(404, "not_found", "Entry not found.")
     reason = need_reason(body.reason)
+    body.data = _item_data(m.kind, body.data, m.code)
     changes = {}
     if body.name.strip() != m.name:
         changes["name"] = [m.name, body.name.strip()]

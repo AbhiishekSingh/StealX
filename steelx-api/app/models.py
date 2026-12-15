@@ -310,6 +310,9 @@ class OtpChallenge(Base):
     attempts: Mapped[int] = mapped_column(Integer, default=0)
     consumed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     ip: Mapped[str | None] = mapped_column(INET)
+    purpose: Mapped[str] = mapped_column(String(12), default="login")  # login | signup
+    signup_token_hash: Mapped[str | None] = mapped_column(String(64))
+    signup_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = _created()
 
 

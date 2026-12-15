@@ -1,0 +1,20 @@
+# /etc/systemd/system/steelx-jobs.service
+# One scheduler pass: runs the background jobs that are due (stock cutoff, reminders, quote expiry,
+# delivery auto-accept, document expiry, commission). Started every minute by steelx-jobs.timer.
+[Unit]
+Description=Steel Exchange background jobs (one pass)
+After=network.target postgresql.service
+
+[Service]
+Type=oneshot
+User=steelx
+Group=steelx
+WorkingDirectory=/var/www/steelx/StealX/steelx-api
+EnvironmentFile=/var/www/steelx/StealX/steelx-api/.env
+ExecStart=/var/www/steelx/StealX/steelx-api/.venv/bin/python -m app.jobs --due
+TimeoutStartSec=15min
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectHome=true
+ReadWritePaths=/var/lib/steelx

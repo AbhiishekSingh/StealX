@@ -10,7 +10,7 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from app import jobs
-from app.admin_common import bad, export, get_setting, jsonable, manage, need_reason, notify_org, period, rec, view
+from app.admin_common import DEALS, bad, dispute_link, export, get_setting, jsonable, manage, need_reason, notify_org, period, rec, view
 from app.db import get_db
 from app.deps import ClientCtx, Principal, client_ctx, require
 from app.models import Organisation, User
@@ -111,7 +111,7 @@ def deal_remind(deal_id: uuid.UUID, p: Principal = Depends(manage("deals")), db:
     for side, org, dec in (("stockist", d.stockist_org_id, d.stockist_decision), ("buyer", d.buyer_org_id, d.buyer_decision)):
         if dec == "pending":
             notify_org(db, org, "deal_approval_reminder", f"Deal {d.deal_no} is waiting for your approval",
-                       "Steel Exchange support sent this reminder.")
+                       "Steel Exchange support sent this reminder.", link=DEALS, perm="deal.approve")
             sides.append(side)
     d.reminders_sent += 1
     d.last_reminder_at = utcnow()
@@ -163,7 +163,8 @@ def escalation_decision(deal_id: uuid.UUID, body: EscalationIn, p: Principal = D
     rec(db, p, ctx, "deal.escalate_decision", entity_type="deal", entity_id=d.id, reason=reason,
         meta={"side": body.side, "decision": body.decision}, changes={f"{body.side}_decision": ["pending", body.decision]})
     for org in (d.stockist_org_id, d.buyer_org_id):
-        notify_org(db, org, "deal_escalation", f"Deal {d.deal_no}: {body.side} side {body.decision} by Steel Exchange (escalation)", reason)
+        notify_org(db, org, "deal_escalation", f"Deal {d.deal_no}: {body.side} side {body.decision} by Steel Exchange (escalation)", reason,
+                   link=DEALS, perm="negotiation.view")
     db.commit()
     return {"status": d.status, "order_no": order.order_no if order else None}
 
@@ -298,7 +299,8 @@ def dispute_ask(dispute_id: uuid.UUID, body: AskIn, p: Principal = Depends(manag
     x.status = "info_requested"
     for side, org in (("buyer", o.buyer_org_id), ("stockist", o.stockist_org_id)):
         if body.to in (side, "both"):
-            notify_org(db, org, "dispute_info", f"Dispute {x.dispute_no}: Steel Exchange needs more information", body.message)
+            notify_org(db, org, "dispute_info", f"Dispute {x.dispute_no}: Steel Exchange needs more information", body.message,
+                       link=dispute_link(x.id), perm="dispute.respond")
     rec(db, p, ctx, "dispute.ask", entity_type="dispute", entity_id=x.id, meta={"to": body.to})
     db.commit()
     return {"status": x.status}
@@ -338,7 +340,7 @@ def dispute_decide(dispute_id: uuid.UUID, body: DecideDisputeIn, p: Principal = 
     _apply_decision(db, x, o)
     rec(db, p, ctx, "dispute.decide", entity_type="dispute", entity_id=x.id, reason=reason, meta={"decision": body.decision})
     for org in (o.buyer_org_id, o.stockist_org_id):
-        notify_org(db, org, "dispute_decided", f"Dispute {x.dispute_no} decided: {body.decision}", reason)
+        notify_org(db, org, "dispute_decided", f"Dispute {x.dispute_no} decided: {body.decision}", reason, link=dispute_link(x.id), perm="order.view")
     db.commit()
     return {"status": "decided", "decision": body.decision}
 

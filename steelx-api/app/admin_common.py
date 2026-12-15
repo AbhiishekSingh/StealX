@@ -78,18 +78,50 @@ def alert_supers(db: Session, title: str, body: str | None = None, link: str | N
     notify(db, super_admin_ids(db), kind, title, body, link)
 
 
+Side = str | dict[str, str] | None  # one value, or one per company type: {"buyer": ..., "stockist": ..., "nbfc": ...}
+
+
+def _for_side(v: Side, org_type: str) -> str | None:
+    return v.get(org_type) if isinstance(v, dict) else v
+
+
 def notify_org(db: Session, org_id: uuid.UUID, kind: str, title: str, body: str | None = None,
-               channels: tuple[str, ...] = ("in_app", "sms", "whatsapp")) -> None:
-    """Tell a company's active users. External channels are logged as not connected until N7."""
-    users = db.execute(select(User.id).where(User.org_id == org_id, User.status.in_([UserStatus.active, UserStatus.invited]))).scalars().all()
-    for uid in users:
+               channels: tuple[str, ...] = ("in_app", "sms", "whatsapp"), link: Side = None, perm: Side = None) -> None:
+    """Tell a company's people. `perm` limits it to holders of a permission (so a Purchase manager isn't told
+    "this needs your approval"); `link` opens the right page. External channels are logged as not connected until N7."""
+    from app import permissions
+    from app.models import Organisation
+
+    org = db.get(Organisation, org_id)
+    if org is None:
+        return
+    otype = org.org_type.value
+    need, href = _for_side(perm, otype), _for_side(link, otype)
+    people = db.execute(select(User).where(User.org_id == org_id, User.status.in_([UserStatus.active, UserStatus.invited]))).scalars().all()
+    for u in people:
+        if need and not permissions.effective(db, u).has(need):
+            continue
         if "in_app" in channels:
-            db.add(InboxItem(user_id=uid, kind=kind, title=title, body=body))
-            db.add(NotificationLog(event=kind, channel="in_app", to_user=uid, to_org=org_id, status="delivered"))
+            db.add(InboxItem(user_id=u.id, kind=kind, title=title, body=body, link=href))
+            db.add(NotificationLog(event=kind, channel="in_app", to_user=u.id, to_org=org_id, status="delivered"))
         for ch in channels:
             if ch != "in_app":
-                db.add(NotificationLog(event=kind, channel=ch, to_user=uid, to_org=org_id, status="failed",
+                db.add(NotificationLog(event=kind, channel=ch, to_user=u.id, to_org=org_id, status="failed",
                                        detail="Provider not connected yet (decision N7)"))
+
+
+# Where each kind of company notification opens, and who should get it.
+DEALS = {"buyer": "/buyer/deals", "stockist": "/stockist/deals"}
+ORDERS = {"buyer": "/buyer/orders", "stockist": "/stockist/orders"}
+PROFILE = {"buyer": "/buyer/profile", "stockist": "/stockist/profile"}
+
+
+def order_link(oid) -> dict[str, str]:
+    return {"buyer": f"/buyer/orders?open={oid}", "stockist": f"/stockist/orders?open={oid}"}
+
+
+def dispute_link(did) -> dict[str, str]:
+    return {"buyer": f"/buyer/disputes?open={did}", "stockist": f"/stockist/disputes?open={did}"}
 
 
 # ---------------------------------------------------------------- settings (versioned)

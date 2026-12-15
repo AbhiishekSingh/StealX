@@ -77,6 +77,9 @@ export function EnquiryPage() {
                   ["Buyer", x.buyer], ["Delivery", x.address ?? `${x.city}, ${x.state}`], ["Required by", day(x.required_by)],
                   ["Open until", <>{when(x.open_until)} {x.status === "open" && <small className="muted">({hours(x.hours_left)} left)</small>}</>],
                   ["Specification", [x.spec.product, x.spec.grade, x.spec.size, x.spec.form].filter(Boolean).join(" · ")],
+                  ...(((x.spec as any).fields ?? []).length ? [["Buyer's sizes", ((x.spec as any).fields as { key: string; label: string; unit?: string }[])
+                    .map((f) => `${f.label} ${(x.spec as any).values?.[f.key]}${f.unit ? ` ${f.unit}` : ""}`).join(" · ")] as [string, string]] : []),
+                  ...((x.spec as any).unit && (x.spec as any).unit !== "MT" ? [["Asked as", `${(x.spec as any).qty} ${(x.spec as any).unit === "PCS" ? "pieces" : "kg"} (= ${num(x.qty_mt, 3)} MT)`] as [string, string]] : []),
                   ["Manufacturer", ruleText(x.manufacturer_rule)],
                   ["Services asked", x.services_wanted.length ? x.services_wanted.map((s) => SVC_LABEL[s]).join(", ") : "None: ex-warehouse, buyer collects"],
                   ...(x.note ? [["Buyer's note", x.note] as [string, string]] : []),

@@ -1,0 +1,12 @@
+# /etc/systemd/system/steelx-jobs.timer
+[Unit]
+Description=Run Steel Exchange background jobs every minute
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=1min
+AccuracySec=10s
+Persistent=true
+
+[Install]
+WantedBy=timers.target

@@ -1,5 +1,5 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
-import { MessageSquarePlus, Search, ShoppingCart } from "lucide-react";
+import { MessageSquarePlus, Search, Send, ShoppingCart } from "lucide-react";
 import { useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
 
@@ -17,6 +17,7 @@ type FindData = { rows: Row[]; total: number; facets: { states: string[]; cities
 
 export default function Find() {
   const { ctx } = useBuyer();
+  const nav = useNavigate();
   const m = useMasters();
   const [view, setView] = useState<"lines" | "stockists">("lines");
   const [f, setF] = useState({ q: "", item_id: "", category: "", state: "", city: "", brand_id: "", shown_only: false });
@@ -38,6 +39,7 @@ export default function Find() {
       <span className="row-actions">
         {r.price_shown && ctx?.can.buy && <Btn size="xs" tone="primary" icon={ShoppingCart} onClick={() => setBuying(r)}>Buy</Btn>}
         {ctx?.can.post && <Btn size="xs" icon={MessageSquarePlus} onClick={() => setAsking({ stockist_id: r.stockist_id, stockist: r.stockist, item_id: r.item_id })}>Ask price</Btn>}
+        {ctx?.can.post && <Btn size="xs" tone="ghost" icon={Send} title={`Post ${r.item} to all stockists`} onClick={() => nav(`/buyer/enquiries/new?item=${r.item_id}`)}>Post to all</Btn>}
       </span>) },
   ];
 

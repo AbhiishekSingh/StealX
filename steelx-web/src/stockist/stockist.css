@@ -98,3 +98,14 @@
 .wh-grid .card-head h3, .deal-grid .card-head h3 { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .wh-grid .card-head .row-actions { flex-wrap: nowrap; }
 .apage > .card + .dash, .apage > .note + .dash { margin-top: 14px; }
+
+/* company profile, activity, support (shared by stockist and buyer workspaces) */
+.profile-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(380px, 1fr)); gap: 14px; margin-bottom: 14px; }
+.profile-grid .card { margin: 0; }
+.chips-wrap { display: flex; flex-wrap: wrap; gap: 6px; padding: 14px 16px; }
+.warn-text { color: var(--warn); }
+.company .apage > .card + .card { margin-top: 14px; }
+.doc-row { display: flex; align-items: center; gap: 12px; padding: 13px 16px; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+.doc-row:last-child { border-bottom: 0; }
+.doc-row .grow { flex: 1; min-width: 220px; }
+.doc-row small { display: block; color: var(--chalk-3); }

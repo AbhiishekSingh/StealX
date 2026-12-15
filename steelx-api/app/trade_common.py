@@ -2,7 +2,7 @@
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from app.admin_common import notify_org
+from app.admin_common import notify_org, order_link
 from app.models import Organisation
 from app.models_admin import Deal, Order, Requirement, StockLine
 from app.security import utcnow
@@ -54,7 +54,7 @@ def both_approved(db: Session, d: Deal, now) -> Order:
     db.flush()
     for org in (d.buyer_org_id, d.stockist_org_id):
         notify_org(db, org, "deal_approved", f"Deal {d.deal_no} approved by both owners", f"Order {o.order_no} goes to the NBFC.",
-                   channels=("in_app",))
+                   channels=("in_app",), link=order_link(o.id), perm="order.view")
     if buyer.linked_nbfc_id:
         notify_org(db, buyer.linked_nbfc_id, "order_waiting", f"Order {o.order_no} waiting for your decision", None, channels=("in_app",))
     return o

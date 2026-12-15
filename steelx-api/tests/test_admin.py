@@ -220,7 +220,7 @@ def test_signup_checks_block_approval_until_documents_approved(officer):
     for d in officer.get(f"/api/v1/admin/documents?queue=all&org_id={om}").json()["rows"]:
         assert post(officer, f"/api/v1/admin/documents/{d['id']}/approve", {}).status_code == 200
     owner = company("9800000005")
-    assert [p["code"] for p in owner.get("/api/v1/me/permissions").json()["permissions"]] == ["onboarding.view_own"]
+    assert [p["code"] for p in owner.get("/api/v1/me/permissions").json()["permissions"]] == ["onboarding.view_own", "support.raise"]  # sign-up status + help & support only
     assert post(officer, f"/api/v1/admin/signups/{om}/approve", {"note": "All good"}).status_code == 200
     assert "requirement.post" in {p["code"] for p in owner.get("/api/v1/me/permissions").json()["permissions"]}
     assert events("signup.approve")

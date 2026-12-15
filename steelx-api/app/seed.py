@@ -142,9 +142,28 @@ def seed_demo(db: Session) -> list[str]:
     return lines
 
 
+def sync_item_specs(db: Session) -> int:
+    """Release step: give items that have no specification template the defaults for their category
+    (admins' own templates are never touched). Each change is a new master version."""
+    from app.item_spec import defaults_for
+    from app.models_admin import MasterRecord, MasterVersion
+
+    n = 0
+    for m in db.execute(select(MasterRecord).where(MasterRecord.kind == "item")).scalars():
+        if "spec" in (m.data or {}):
+            continue
+        m.data = {**(m.data or {}), **defaults_for((m.data or {}).get("category"), m.code)}
+        m.version += 1
+        db.add(MasterVersion(record_id=m.id, version=m.version, name=m.name, data=m.data, status=m.status, changed_by=None,
+                             reason="Specification template and weight added (release)"))
+        n += 1
+    return n
+
+
 def main() -> None:
     with SessionLocal() as db:
         sync_catalogue(db)
+        sync_item_specs(db)
         lines = []
         if "--demo" in sys.argv:
             from app.seed_demo import seed_demo_admin

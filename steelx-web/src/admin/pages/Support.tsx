@@ -237,7 +237,7 @@ export function Health() {
       <h3>Background jobs</h3>
       <State loading={jobs.loading && !jobs.data} error={jobs.error}>
         <Table rows={jobs.data?.jobs ?? []} cols={[
-          { key: "label", label: "Job", render: (j) => <>{j.label}<small>{j.job}</small></> }, { key: "status", label: "Last run", render: (j) => <>{<Badge v={j.last_status} />}<small>{when(j.last_run)}</small></> },
+          { key: "label", label: "Job", render: (j) => <>{j.label}<small>{j.schedule ?? j.job}</small></> }, { key: "status", label: "Last run", render: (j) => <>{<Badge v={j.last_status} />}<small>{when(j.last_run)}</small></> },
           { key: "result", label: "Result", render: (j) => <small>{j.last_error ?? (j.last_result ? Object.entries(j.last_result).map(([k, v]) => `${label(k)} ${v}`).join(", ") : "—")}</small> },
           { key: "f", label: "Failures (7 days)", num: true, render: (j) => j.failures_7d },
           ...(manage ? [{ key: "a", label: "", render: (j: Row) => (
