@@ -8,6 +8,7 @@ import "@fontsource/instrument-sans/700";
 import "./styles.css";
 import "./admin/admin.css";
 import "./stockist/stockist.css";
+import "./buyer/buyer.css";
 
 import { StrictMode, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
@@ -43,6 +44,12 @@ import Warehouses from "./stockist/pages/Warehouses";
 import Enquiries, { EnquiryPage } from "./stockist/pages/Enquiries";
 import { Deals as SDeals, Orders as SOrders, Disputes as SDisputes } from "./stockist/pages/Trade";
 import { Reports as SReports, Team as STeam } from "./stockist/pages/Company";
+import BuyerShell from "./buyer/BuyerShell";
+import BuyerHome from "./buyer/pages/Home";
+import Find from "./buyer/pages/Find";
+import BEnquiries, { EnquiryPage as BEnquiryPage, ItemPage } from "./buyer/pages/Enquiries";
+import { Deals as BDeals, Orders as BOrders, Disputes as BDisputes } from "./buyer/pages/Trade";
+import { Credit, Team as BTeam } from "./buyer/pages/Company";
 
 function Private({ children }: { children: ReactNode }) {
   const { user, loading } = useAuth();
@@ -80,6 +87,20 @@ const STOCKIST_ROUTES: [string, ReactNode][] = [
   ["reports", <SReports />], ["team", <STeam />],
 ];
 
+// Unverified buyers get the shell too (with a notice): they can look around; the API refuses trading.
+function BuyerOnly({ children }: { children: ReactNode }) {
+  const { user, loading } = useAuth();
+  if (loading) return <div className="center">Loading…</div>;
+  if (!user) return <Navigate to="/login" replace />;
+  if (user.org.type !== "buyer" || !["active", "pending_verification"].includes(user.org.status)) return <Navigate to="/home" replace />;
+  return <BuyerShell>{children}</BuyerShell>;
+}
+
+const BUYER_ROUTES: [string, ReactNode][] = [
+  ["", <BuyerHome />], ["find", <Find />], ["enquiries", <BEnquiries />], ["enquiries/:id", <BEnquiryPage />], ["items/:rid", <ItemPage />],
+  ["deals", <BDeals />], ["orders", <BOrders />], ["disputes", <BDisputes />], ["credit", <Credit />], ["team", <BTeam />],
+];
+
 function GuestOnly({ children }: { children: ReactNode }) {
   const { user, loading } = useAuth();
   if (loading) return <div className="center">Loading…</div>;
@@ -114,6 +135,7 @@ createRoot(document.getElementById("root")!).render(
           <Route path="/settings" element={<Private><CompanySettings /></Private>} />
           <Route path="/support-view" element={<SupportViewStart />} />
           {STOCKIST_ROUTES.map(([path, el]) => <Route key={"s" + path} path={`/stockist${path ? "/" + path : ""}`} element={<StockistOnly>{el}</StockistOnly>} />)}
+          {BUYER_ROUTES.map(([path, el]) => <Route key={"b" + path} path={`/buyer${path ? "/" + path : ""}`} element={<BuyerOnly>{el}</BuyerOnly>} />)}
           {ADMIN_ROUTES.map(([path, el]) => <Route key={path} path={`/admin${path ? "/" + path : ""}`} element={<AdminOnly>{el}</AdminOnly>} />)}
           <Route path="*" element={<Navigate to="/home" replace />} />
         </Routes>

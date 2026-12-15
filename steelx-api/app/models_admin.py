@@ -245,6 +245,34 @@ class ProductChange(Base):
 
 # ---------------------------------------------------------------- requirements & negotiation
 
+class Enquiry(Base):
+    """A buyer's enquiry (cart): header + draft lines. On submit each line becomes a Requirement."""
+    __tablename__ = "enquiries"
+    id: Mapped[uuid.UUID] = _id()
+    enquiry_no: Mapped[str] = mapped_column(String(20), unique=True)
+    buyer_org_id: Mapped[uuid.UUID] = _fk("organisations")
+    kind: Mapped[str] = mapped_column(String(10), default="post")  # post | direct
+    target_org_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("organisations.id"))
+    status: Mapped[str] = mapped_column(String(12), default="draft")  # draft | submitted | closed
+    delivery_warehouse_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("warehouses.id"))
+    address: Mapped[str | None] = mapped_column(Text)
+    city: Mapped[str | None] = mapped_column(String(80))
+    state: Mapped[str | None] = mapped_column(String(60))
+    required_by: Mapped[date | None] = mapped_column(Date)
+    open_hours: Mapped[int | None] = mapped_column(Integer)
+    services_wanted: Mapped[list | None] = mapped_column(JSONB)
+    lines: Mapped[list | None] = mapped_column(JSONB)
+    note: Mapped[str | None] = mapped_column(Text)
+    created_by: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    created_at: Mapped[datetime] = _at()
+    updated_at: Mapped[datetime] = _at()
+    submitted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    submitted_by: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    close_reason: Mapped[str | None] = mapped_column(String(255))
+    version: Mapped[int] = mapped_column(Integer, default=1)
+
+
 class Requirement(Base):
     __tablename__ = "requirements"
     id: Mapped[uuid.UUID] = _id()
@@ -269,6 +297,10 @@ class Requirement(Base):
     services_wanted: Mapped[list | None] = mapped_column(JSONB)    # ["loading", "transport", "unloading"]
     address: Mapped[str | None] = mapped_column(Text)
     note: Mapped[str | None] = mapped_column(Text)
+    enquiry_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("enquiries.id"), index=True)
+    closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    close_reason: Mapped[str | None] = mapped_column(String(255))
+    qty_unit: Mapped[str] = mapped_column(String(4), default="MT")
 
 
 class Quote(Base):
@@ -363,6 +395,7 @@ class Order(Base):
     closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     payment_confirmed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     payment_confirmed_by: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    qty_mt: Mapped[float | None] = mapped_column(Numeric(12, 3))  # current order quantity (buyer may reduce while on hold)
 
 
 class Dispatch(Base):
@@ -462,6 +495,23 @@ class CreditProfile(Base):
     used_amount: Mapped[float] = mapped_column(Numeric(14, 2), default=0)
     emi_status: Mapped[str | None] = mapped_column(String(40))
     updated_at: Mapped[datetime] = _at()
+
+
+class EmiInstallment(Base):
+    """EMI schedule per order. Set up by the NBFC after delivery is accepted; buyers see it read-only."""
+    __tablename__ = "emi_installments"
+    __table_args__ = (UniqueConstraint("order_id", "seq", name="uq_emi_order_seq"),)
+    id: Mapped[uuid.UUID] = _id()
+    order_id: Mapped[uuid.UUID] = _fk("orders")
+    buyer_org_id: Mapped[uuid.UUID] = _fk("organisations")
+    nbfc_org_id: Mapped[uuid.UUID] = _fk("organisations")
+    seq: Mapped[int] = mapped_column(Integer)
+    due_date: Mapped[date] = mapped_column(Date)
+    amount: Mapped[float] = mapped_column(Numeric(14, 2))
+    principal: Mapped[float | None] = mapped_column(Numeric(14, 2))
+    interest: Mapped[float | None] = mapped_column(Numeric(14, 2))
+    status: Mapped[str] = mapped_column(String(10), default="due")  # due | paid | overdue
+    paid_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class NbfcCriteria(Base):

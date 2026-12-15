@@ -47,6 +47,7 @@ PERMISSIONS: dict[str, tuple[str, str, str]] = {
     "staff.manage": ("Add and manage staff in your own company", "company", "normal"),
     "warehouse.manage": ("Add warehouses, set services, and work on every warehouse of the company", "company", "normal"),
     "order.view": ("See your company's orders and their status", "fulfilment", "normal"),
+    "credit.manage": ("Give consent to NBFCs and upload the documents they ask for", "finance", "normal"),
     # the confirmed "Who can do what" table (updated 9 Dec 2026)
     "document.verify": ("Verify legal documents", "trading", "normal"),
     "credit.decide": ("Decide buyer credit", "finance", "money"),
@@ -140,7 +141,7 @@ ROLES: dict[str, tuple[str, str, str, dict[str, tuple[str, str]]]] = {
         "price.negotiate": ("own_org", "yes"), "deal.buy_shown": ("own_org", "yes"),
         "negotiation.view": ("own_org", "yes"), "deal.approve": ("own_org", "yes"),
         "delivery.respond": ("own_org", "yes"), "dispute.respond": ("own_org", "responds"),
-        "staff.manage": ("own_org", "yes"), "order.view": ("own_org", "yes"),
+        "staff.manage": ("own_org", "yes"), "order.view": ("own_org", "yes"), "credit.manage": ("own_org", "yes"),
     }),
     "purchase_manager": ("Purchase manager", "buyer", "web", {
         "product.view": ("all", "approved_only"), "requirement.post": ("own_org", "yes"),

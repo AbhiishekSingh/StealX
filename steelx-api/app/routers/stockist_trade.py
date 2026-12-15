@@ -25,6 +25,7 @@ from app.models_admin import (
     RateHistory, Requirement, StockLine, Warehouse, WarehouseService,
 )
 from app.security import utcnow
+from app.trade_common import both_approved, order_qty, release, reopen_if_open
 from app.stockist_common import (
     SERVICES, all_warehouses, available, brand_name, breakup, f, get_warehouse, hours_since, iso, master_of, masters,
     my_warehouse_ids, my_warehouses, next_no, not_found, org_people_with, stockist, window,
@@ -325,13 +326,7 @@ def _my_deal(db: Session, p: Principal, ctx: ClientCtx, did: uuid.UUID) -> Deal:
 
 
 def _release(db: Session, d: Deal) -> None:
-    if d.stock_line_id and float(d.held_mt or 0):
-        s = db.get(StockLine, d.stock_line_id)
-        s.held_mt = max(0, float(s.held_mt) - float(d.held_mt))
-        if s.status == "sold_out" and available(s) > 0:
-            s.status = "live"
-        s.version += 1
-        d.held_mt = 0
+    release(db, d)
 
 
 @router.post("/deals/{did}/approve")
@@ -345,17 +340,7 @@ def approve_deal(did: uuid.UUID, p: Principal = Depends(stockist("deal.approve")
     db.add(DealApproval(deal_id=d.id, side="stockist", decision="approved", by_user=p.user.id, role_snapshot="Stockist owner", at=now))
     order = None
     if d.buyer_decision == "approved":
-        d.status, d.decided_at = "approved", now
-        buyer = db.get(Organisation, d.buyer_org_id)
-        bk = breakup(db, d.rate, d.qty_mt, d.services)
-        order = Order(order_no=next_no("ORD"), deal_id=d.id, stockist_org_id=d.stockist_org_id, buyer_org_id=d.buyer_org_id,
-                      nbfc_org_id=buyer.linked_nbfc_id, value=bk["total"], status="waiting_nbfc", created_at=now)
-        db.add(order)
-        db.flush()
-        notify_org(db, d.buyer_org_id, "deal_approved", f"Deal {d.deal_no} approved by both owners", f"Order {order.order_no} goes to the NBFC.",
-                   channels=("in_app",))
-        if buyer.linked_nbfc_id:
-            notify_org(db, buyer.linked_nbfc_id, "order_waiting", f"Order {order.order_no} waiting for your decision", None, channels=("in_app",))
+        order = both_approved(db, d, now)
     else:
         notify_org(db, d.buyer_org_id, "deal_approval", f"Deal {d.deal_no} approved by the stockist", "It needs your approval.", channels=("in_app",))
     rec(db, p, ctx, "deal.approve", entity_type="deal", entity_id=str(d.id), changes={"stockist_decision": ["pending", "approved"]},
@@ -380,11 +365,7 @@ def reject_deal(did: uuid.UUID, body: ReasonIn, p: Principal = Depends(stockist(
     d.stockist_decision, d.status, d.decided_at = "rejected", "rejected", now
     db.add(DealApproval(deal_id=d.id, side="stockist", decision="rejected", by_user=p.user.id, role_snapshot="Stockist owner", reason=reason, at=now))
     _release(db, d)
-    reopened = False
-    if d.requirement_id:
-        r = db.get(Requirement, d.requirement_id)
-        if r and r.status == "converted" and r.open_until > now:
-            r.status, reopened = "open", True
+    reopened = reopen_if_open(db, d)
     rec(db, p, ctx, "deal.reject", entity_type="deal", entity_id=str(d.id), reason=reason, meta={"reopened": reopened})
     notify_org(db, d.buyer_org_id, "deal_rejected", f"Deal {d.deal_no} rejected by the stockist", f"Reason: {reason}.", channels=("in_app",))
     db.commit()
@@ -443,17 +424,17 @@ def _order_out(db: Session, o: Order, d: Deal, items, brands, orgs, whs, pays, d
     out = {
         "id": str(o.id), "order_no": o.order_no, "deal_no": d.deal_no, "status": o.status, "buyer": _org_name(orgs.get(o.buyer_org_id)),
         "item": items[d.item_id].name if d.item_id in items else (d.snapshot or {}).get("item"), "brand": brand_name(brands.get(d.brand_id)),
-        "warehouse": whs.get(d.warehouse_id), "qty_mt": f(d.qty_mt), "dispatched_mt": sent, "remaining_mt": round(float(d.qty_mt) - sent, 3),
+        "warehouse": whs.get(d.warehouse_id), "qty_mt": order_qty(o, d), "dispatched_mt": sent, "remaining_mt": round(order_qty(o, d) - sent, 3),
         "value": f(o.value), "delivery": (d.snapshot or {}).get("delivery"), "stockist_delivers": transport,
         "payment": {"reference": ok_pay.reference, "amount": f(ok_pay.amount), "at": iso(ok_pay.at)} if ok_pay else None,
         "payment_confirmed_at": iso(o.payment_confirmed_at), "hold_reason": o.hold_reason,
         "created_at": iso(o.created_at), "paid_at": iso(o.paid_at), "dispatched_at": iso(o.dispatched_at),
         "delivered_at": iso(o.delivered_at), "accepted_at": iso(o.accepted_at),
         "can_confirm_payment": bool(ok_pay) and o.status == "paid" and not o.payment_confirmed_at,
-        "can_dispatch": o.status == "paid" and bool(o.payment_confirmed_at) and float(d.qty_mt) - sent > 0,
+        "can_dispatch": o.status == "paid" and bool(o.payment_confirmed_at) and order_qty(o, d) - sent > 0,
     }
     if full:
-        out["breakup"] = breakup(db, d.rate, d.qty_mt, d.services)
+        out["breakup"] = breakup(db, d.rate, order_qty(o, d), d.services)
         out["dispatches"] = [{"id": str(x.id), "seq": x.seq, "qty_mt": f(x.qty_mt), "vehicle_no": x.vehicle_no, "lr_no": x.lr_no,
                               "transporter": x.transporter, "note": x.note, "by": people.get(x.by_user), "at": iso(x.at),
                               "photos": [{"name": ph.get("name"), "idx": i} for i, ph in enumerate(x.photos or [])],
@@ -554,7 +535,7 @@ def dispatch(oid: uuid.UUID, qty_mt: float = Form(...), vehicle_no: str = Form(.
     if o.status != "paid" or not o.payment_confirmed_at:
         raise bad(409, "not_confirmed", "Confirm the NBFC payment first. Goods can't be dispatched before payment is confirmed.")
     sent = db.scalar(select(func.coalesce(func.sum(Dispatch.qty_mt), 0)).where(Dispatch.order_id == o.id)) or 0
-    remaining = round(float(d.qty_mt) - float(sent), 3)
+    remaining = round(order_qty(o, d) - float(sent), 3)
     if not 0 < qty_mt <= remaining:
         raise bad(422, "bad_qty", f"Enter a quantity between 0 and {remaining:g} MT (what's left to dispatch).")
     v = "".join(ch for ch in vehicle_no.upper() if ch.isalnum())
@@ -579,7 +560,7 @@ def dispatch(oid: uuid.UUID, qty_mt: float = Form(...), vehicle_no: str = Form(.
     full = round(remaining - qty_mt, 3) <= 0
     if full:
         o.status, o.dispatched_at = "dispatched", utcnow()
-        o.dispatch = {"vehicles": seq, "qty_mt": float(d.qty_mt)}
+        o.dispatch = {"vehicles": seq, "qty_mt": order_qty(o, d)}
     rec(db, p, ctx, "order.dispatch", entity_type="order", entity_id=str(o.id),
         changes={"seq": seq, "qty_mt": qty_mt, "vehicle_no": v, "lr_no": x.lr_no, "photos": len(stored), "full": full},
         meta={"files": [s_["sha256"] for s_ in stored] + [wb["sha256"]]})

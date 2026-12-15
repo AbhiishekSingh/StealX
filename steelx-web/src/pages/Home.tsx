@@ -53,6 +53,7 @@ export default function Home() {
   if (!user) return null;
   if (user.org.type === "platform" && !supportView()) return <Navigate to="/admin" replace />;
   if (user.org.type === "stockist" && user.org.status === "active") return <Navigate to="/stockist" replace />;
+  if (user.org.type === "buyer" && user.org.status === "active") return <Navigate to="/buyer" replace />;
   const pending = user.org.status === "pending_verification" || user.org.status === "rejected";
   const mine = MODULES.filter((m) => can(m.perm));
 

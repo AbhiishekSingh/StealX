@@ -719,6 +719,7 @@ def seed_demo_admin(db: Session) -> list[str]:
         audit.record(db, e_action, actor_user_id=actor.id, actor_org_id=actor.org_id, meta=meta, occurred_at=ago(days),
                      reason=meta.get("summary") or meta.get("note"))
     _seed_mahalaxmi_trade(db, S, B, W, items, lines, owner_m, admin_m)
+    _seed_patel_buyer(db, S, B, items, lines)
     audit.record(db, "system.seed_demo", actor_type=ActorType.system_job, meta={"module": "system admin"})
     db.flush()
     return [
@@ -897,3 +898,185 @@ def _seed_mahalaxmi_trade(db: Session, S, B, W, items, lines, owner_m, admin_m) 
         db.merge(OrgItem(org_id=m.id, item_id=items[code].id))
     db.add(InboxItem(user_id=owner_m.id, kind="quote_received", title="New enquiry: HR Coil 2.0 mm, 40 MT",
                      body="Konkan Fabricators · ENQ-2041", link="/stockist/enquiries", created_at=ago(0, 5)))
+
+
+def _seed_patel_buyer(db: Session, S, B, items, lines) -> None:
+    """Deterministic buyer data for Patel Structural Works (Buyer owner 98000 00003, Purchase manager 98000 00004):
+    delivery addresses, a submitted 2-item enquiry with several offers (one to answer, one we countered), a draft,
+    a deal from the Purchase manager waiting for the owner, orders on credit hold, on the way, delivered and accepted
+    with EMIs, NBFC document requests and consent. Also links every older requirement to an enquiry record."""
+    from app.models_admin import (ConsentRecord, Dispatch, EmiInstallment, Enquiry, Order, Payment, Quote, StockLine,
+                                  Warehouse, WarehouseService)
+    from app import storage
+    from app.stockist_common import breakup
+
+    R = random.Random(5101)
+    brands = {x.code: x for x in db.execute(select(MasterRecord).where(MasterRecord.kind == "manufacturer")).scalars()}
+    patel = B["patel"]
+    kavita = db.execute(select(User).where(User.phone == "+919800000003")).scalar()
+    rohan = db.execute(select(User).where(User.phone == "+919800000004")).scalar()
+    addr = {}
+    for key, places in {"patel": [("Changodar site", "Plot 18, Changodar GIDC, Ahmedabad", "Ahmedabad", "Gujarat"),
+                                  ("Sanand works", "Survey 112, Sanand-Viramgam Road, Sanand", "Sanand", "Gujarat")],
+                        "konkan": [("Turbhe workshop", "W-44, TTC MIDC, Turbhe, Navi Mumbai", "Navi Mumbai", "Maharashtra")],
+                        "nashik": [("Ambad unit", "F-12, MIDC Ambad, Nashik", "Nashik", "Maharashtra")],
+                        "chennai": [("Oragadam site", "Plot 7, SIPCOT Oragadam, Chennai", "Chennai", "Tamil Nadu")]}.items():
+        for name, a, city, st in places:
+            w = db.execute(select(Warehouse).where(Warehouse.org_id == B[key].id, Warehouse.name == name)).scalar()
+            if not w:
+                w = Warehouse(org_id=B[key].id, name=name, address=a, city=city, state=st)
+                db.add(w)
+                db.flush()
+            addr.setdefault(key, []).append(w)
+    site = addr["patel"][0]
+
+    def line_of(k, code):
+        for kk, w, c, sl in lines:
+            if kk == k and c == code and sl.status == "live":
+                return w, sl
+        w = db.execute(select(Warehouse).where(Warehouse.org_id == S[k].id)).scalars().first()
+        sl = db.execute(select(StockLine).where(StockLine.warehouse_id == w.id, StockLine.item_id == items[code].id)).scalars().first()
+        if sl:  # reuse a sold-out or hidden line: bring it back with fresh stock
+            sl.status, sl.qty_mt, sl.show_price, sl.qty_confirmed_at = "live", max(float(sl.qty_mt), float(sl.held_mt or 0) + 90), True, ago(0, 2)
+            lines.append((k, w, code, sl))
+            return w, sl
+        sl = StockLine(org_id=S[k].id, warehouse_id=w.id, item_id=items[code].id, brand_id=brands["sail"].id, qty_mt=90, rate=60000,
+                       show_price=True, status="live", updated_at=ago(0, 2), rate_updated_at=ago(0, 2), qty_confirmed_at=ago(0, 2), held_mt=0)
+        db.add(sl)
+        db.flush()
+        lines.append((k, w, code, sl))
+        return w, sl
+
+    for k, w_services in (("deccan", {"transport": ("per_mt", 650), "loading": ("free", None)}),
+                          ("balaji", {"transport": ("per_mt", 900), "loading": ("per_mt", 100)}),
+                          ("gujarat", {"transport": ("per_mt", 300), "loading": ("free", None), "unloading": ("per_mt", 120)})):
+        for w in db.execute(select(Warehouse).where(Warehouse.org_id == S[k].id)).scalars():
+            for svc, (mode, rate) in w_services.items():
+                db.merge(WarehouseService(warehouse_id=w.id, service=svc, mode=mode, rate=rate))
+
+    # ---- submitted enquiry, two items, several offers
+    now = utcnow()
+    e = Enquiry(enquiry_no="ENQ-5101", buyer_org_id=patel.id, kind="post", status="submitted", delivery_warehouse_id=site.id,
+                address=site.address, city=site.city, state=site.state, required_by=(now + timedelta(days=12)).date(), open_hours=96,
+                services_wanted=["transport"], lines=[], created_by=rohan.id, created_at=ago(1, 4), submitted_at=ago(1, 3), submitted_by=rohan.id)
+    db.add(e)
+    db.flush()
+
+    def req(code, qty, n, rule=None):
+        it = items[code]
+        r = Requirement(ref=f"REQ-P{n:03d}", enquiry_id=e.id, enquiry_no=e.enquiry_no, line_no=n, buyer_org_id=patel.id, kind="post", item_id=it.id,
+                        qty_mt=qty, qty_unit="MT", city=site.city, state=site.state, required_by=e.required_by, open_until=ago(1, 3) + timedelta(hours=96),
+                        status="open", notified_count=3, created_by=rohan.id, created_at=ago(1, 3), spec=_spec(it) | {"qty": qty, "unit": "MT"},
+                        services_wanted=["transport"], manufacturer_rule=rule or {"mode": "any", "brands": []}, address=site.address)
+        db.add(r)
+        db.flush()
+        return r
+
+    r1 = req("ismb_200", 50, 1, {"mode": "exclude", "brands": [str(brands["local"].id)]})
+    r2 = req("angle_50", 20, 2)
+
+    def offer(r, k, rate, qty, hours_ago, services, valid_h=24, side="stockist", action="quote"):
+        w, sl = line_of(k, next(c for c, i in items.items() if i.id == r.item_id))
+        db.add(Quote(requirement_id=r.id, stockist_org_id=S[k].id, buyer_org_id=patel.id, side=side, action=action, rate=rate, qty_mt=qty,
+                     warehouse_id=w.id, brand_id=sl.brand_id, stock_line_id=sl.id, services=services if side == "stockist" else None,
+                     valid_until=ago(0, hours_ago) + timedelta(hours=valid_h) if side == "stockist" else None,
+                     created_by=None, created_at=ago(0, hours_ago)))
+        db.flush()
+
+    offer(r1, "deccan", 61800, 50, 20, {"transport": {"mode": "per_mt", "rate": 650}, "loading": {"mode": "free", "rate": None}}, valid_h=40)
+    offer(r1, "balaji", 61200, 50, 18, {"transport": {"mode": "per_mt", "rate": 900}}, valid_h=40)
+    offer(r1, "balaji", 60600, 50, 6, None, side="buyer", action="counter")             # we countered Balaji: their turn
+    offer(r2, "gujarat", 57400, 20, 3, {"transport": {"mode": "per_mt", "rate": 300}, "loading": {"mode": "free", "rate": None}}, valid_h=30)
+
+    # ---- a draft
+    db.add(Enquiry(enquiry_no="ENQ-5102", buyer_org_id=patel.id, kind="post", status="draft", delivery_warehouse_id=addr["patel"][1].id,
+                   address=addr["patel"][1].address, city=addr["patel"][1].city, state=addr["patel"][1].state,
+                   required_by=(now + timedelta(days=20)).date(), open_hours=72, services_wanted=[], created_by=kavita.id, created_at=ago(0, 2),
+                   lines=[{"item_id": str(items["channel_100"].id), "qty": 18, "unit": "MT", "grade": None, "rule_mode": "any", "brand_ids": [], "note": None}]))
+
+    # ---- a deal by the Purchase manager waiting for the owner (bought at Balaji's shown price)
+    w, sl = line_of("balaji", "channel_100")
+    sl.show_price = True
+    sl.held_mt = float(sl.held_mt or 0) + 12
+    sl.qty_mt = max(float(sl.qty_mt), float(sl.held_mt) + 20)
+    db.add(Deal(deal_no="DEAL-P001", stockist_org_id=S["balaji"].id, buyer_org_id=patel.id, item_id=items["channel_100"].id, qty_mt=12,
+                rate=sl.rate, value=round(12 * float(sl.rate), 2), source="shown_price", agreed_at=ago(0, 5), warehouse_id=w.id,
+                brand_id=sl.brand_id, stock_line_id=sl.id, held_mt=12, services={},
+                snapshot={"item": items["channel_100"].name, "qty_mt": 12, "rate": float(sl.rate), "stockist": {"name": S["balaji"].legal_name},
+                          "warehouse": w.name, "delivery": site.address}))
+
+    # ---- orders
+    def order(no, k, code, qty, rate, status, days, services=None, emis=False):
+        w, sl = line_of(k, code)
+        d = Deal(deal_no=no.replace("ORD", "DEAL"), stockist_org_id=S[k].id, buyer_org_id=patel.id, item_id=items[code].id, qty_mt=qty, rate=rate,
+                 value=round(qty * rate, 2), source="negotiation", agreed_at=ago(days + 1), decided_at=ago(days), status="approved",
+                 stockist_decision="approved", buyer_decision="approved", warehouse_id=w.id, brand_id=sl.brand_id, stock_line_id=sl.id,
+                 held_mt=qty if status in ("on_hold", "waiting_nbfc") else 0, services=services or {},
+                 snapshot={"item": items[code].name, "qty_mt": qty, "rate": rate, "stockist": {"name": S[k].legal_name}, "warehouse": w.name,
+                           "delivery": site.address})
+        if d.held_mt:
+            sl.held_mt = float(sl.held_mt or 0) + qty
+            sl.qty_mt = max(float(sl.qty_mt), float(sl.held_mt) + 10)
+        db.add(d)
+        db.flush()
+        total = breakup(db, rate, qty, services or {})["total"]
+        o = Order(order_no=no, deal_id=d.id, stockist_org_id=S[k].id, buyer_org_id=patel.id, nbfc_org_id=patel.linked_nbfc_id, value=total,
+                  qty_mt=qty, status=status, created_at=ago(days))
+        if status == "on_hold":
+            o.hold_reason = "Order is above the available credit limit"
+        db.add(o)
+        db.flush()
+        if status in ("dispatched", "delivered", "accepted"):
+            o.confirmed_at, o.paid_at, o.payment_confirmed_at = ago(days, 2), ago(days, 1), ago(days, 1)
+            db.add(Payment(order_id=o.id, attempt=1, amount=total, status="success", reference=f"UTR{R.randint(10**9, 10**10 - 1)}", due_at=o.paid_at, at=o.paid_at))
+            kp, mp, hp = storage.put(png_bytes(320, 200, (110, 120, 130)))
+            kw, mw, hw = storage.put(pdf_bytes("Weighbridge slip", [f"Order {no}", f"Net {qty:g} MT"]))
+            db.add(Dispatch(order_id=o.id, seq=1, qty_mt=qty, vehicle_no=f"GJ01AB{R.randint(1000, 9999)}", lr_no=f"LR{R.randint(10000, 99999)}",
+                            transporter="Shree Balaji Carriers", photos=[{"key": kp, "mime": mp, "sha256": hp, "name": "loading.png"}],
+                            weighbridge={"key": kw, "mime": mw, "sha256": hw, "name": "weighbridge.pdf"}, at=ago(max(days - 1, 0), 3)))
+            o.dispatched_at = ago(max(days - 1, 0), 3)
+        if status in ("delivered", "accepted"):
+            o.delivered_at = ago(0, 10) if status == "delivered" else ago(days - 2)
+            o.delivery_window_ends = o.delivered_at + timedelta(hours=48)
+        if status == "accepted":
+            o.accepted_at = ago(days - 3)
+            for i in range(1, 7):
+                due = (o.accepted_at + timedelta(days=30 * i)).date()
+                db.add(EmiInstallment(order_id=o.id, buyer_org_id=patel.id, nbfc_org_id=patel.linked_nbfc_id, seq=i, due_date=due,
+                                      amount=round(total * 1.018 / 6, 2), principal=round(total / 6, 2), interest=round(total * 0.018 / 6, 2),
+                                      status="paid" if due < date.today() else "due",
+                                      paid_at=datetime.combine(due, datetime.min.time()).replace(tzinfo=o.accepted_at.tzinfo) if due < date.today() else None))
+        return o
+
+    order("ORD-26-P201", "deccan", "plate_10", 30, 59800, "on_hold", 1)
+    order("ORD-26-P202", "balaji", "ismb_200", 25, 61500, "dispatched", 3, {"transport": {"mode": "per_mt", "rate": 900}})
+    order("ORD-26-P203", "gujarat", "angle_50", 18, 57200, "delivered", 4)
+    order("ORD-26-P204", "deccan", "ismb_200", 40, 61000, "accepted", 75, {"transport": {"mode": "per_mt", "rate": 650}}, emis=True)
+
+    # ---- credit: consent, a document to upload again
+    db.add(ConsentRecord(user_id=kavita.id, org_id=patel.id, purpose="nbfc_lead_sharing", text_version="nbfc-1.0", given_at=ago(40)))
+    d = _doc(db, patel, "itr_2y", "reupload", nbfc=patel.linked_nbfc_id, days=3)
+    d.reason, d.note = "Unclear copy", "Please upload a clearer scan of both years' ITR acknowledgements."
+    db.flush()
+    _backfill_enquiries(db)
+
+
+def _backfill_enquiries(db: Session) -> None:
+    """Older requirements (seeded before enquiries existed) get an enquiry record so buyers see them grouped."""
+    from app.models_admin import Enquiry
+
+    groups = {}
+    for r in db.execute(select(Requirement).where(Requirement.enquiry_id.is_(None)).order_by(Requirement.created_at)).scalars():
+        groups.setdefault((r.buyer_org_id, r.enquiry_no or f"ENQ-R{r.ref[-4:]}"), []).append(r)
+    for (org, no), rs in groups.items():
+        if db.execute(select(Enquiry).where(Enquiry.enquiry_no == no)).scalar():
+            no = f"{no}-{str(org)[:4].upper()}"
+        f0 = rs[0]
+        e = Enquiry(enquiry_no=no, buyer_org_id=org, kind=f0.kind, target_org_id=f0.target_org_id,
+                    status="submitted" if any(x.status == "open" for x in rs) else "closed", address=f0.address, city=f0.city, state=f0.state,
+                    required_by=f0.required_by, services_wanted=f0.services_wanted or [], lines=[], created_by=f0.created_by,
+                    created_at=f0.created_at, submitted_at=f0.created_at, submitted_by=f0.created_by)
+        db.add(e)
+        db.flush()
+        for x in rs:
+            x.enquiry_id, x.enquiry_no = e.id, no

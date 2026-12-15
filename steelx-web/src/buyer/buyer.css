@@ -1,0 +1,85 @@
+/* Buyer workspace. Builds on the admin panel's Option F tokens and the stockist additions (todo rows,
+   breakup, choice lists). Adds only what buying needs: the quote comparison, the enquiry cart, line cards. */
+
+.buyer-kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin-bottom: 16px; }
+.buyer-kpis .kpi { margin: 0; }
+
+/* find steel */
+.filter-bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 14px; }
+.filter-bar .ainput, .filter-bar .aselect { width: auto; min-width: 150px; }
+.filter-bar .ainput.grow { flex: 1; min-width: 220px; }
+.rate-cell b { font-variant-numeric: tabular-nums; }
+.price-hidden { color: var(--chalk-3); font-style: italic; font-size: 13px; }
+.svc-pills { display: flex; flex-wrap: wrap; gap: 4px; }
+.svc-pill { font-size: 11.5px; padding: 2px 7px; border-radius: 999px; background: var(--s2); border: 1px solid var(--line); color: var(--chalk-2); white-space: nowrap; }
+.svc-pill.free { color: var(--good); border-color: var(--good-line, var(--line)); }
+
+/* enquiry cart */
+.cart-line { display: grid; grid-template-columns: minmax(220px, 2fr) 110px 90px minmax(140px, 1fr) auto; gap: 10px; align-items: start;
+  padding: 14px 16px; border-bottom: 1px solid var(--line); }
+.cart-line:last-child { border-bottom: 0; }
+.cart-line .afield { margin: 0; }
+.cart-line .brands { grid-column: 1 / -1; }
+.cart-line .line-no { grid-column: 1 / -1; font-size: 12.5px; color: var(--chalk-3); font-weight: 600; }
+.brand-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.brand-chips button { font: inherit; font-size: 12.5px; padding: 5px 10px; border-radius: 999px; border: 1px solid var(--line); background: var(--s2);
+  color: var(--chalk-2); cursor: pointer; }
+.brand-chips button.on { border-color: var(--straw-line); background: var(--straw-soft); color: var(--chalk); }
+.cart-foot { display: flex; align-items: center; gap: 10px; padding: 12px 16px; }
+
+/* items inside an enquiry */
+.item-rows { display: flex; flex-direction: column; }
+.item-row { display: grid; grid-template-columns: minmax(0, 2fr) repeat(4, minmax(90px, 1fr)) 24px; gap: 12px; align-items: center; padding: 13px 18px;
+  border-bottom: 1px solid var(--line); color: var(--chalk); text-decoration: none; font-size: 14px; }
+.item-row:last-child { border-bottom: 0; }
+.item-row:hover { background: var(--s2); }
+.item-row small { display: block; color: var(--chalk-3); font-size: 12px; }
+.item-row .num { text-align: right; font-variant-numeric: tabular-nums; }
+.item-row svg { color: var(--chalk-3); }
+.enq-card .card-head h3 small { font-weight: 500; color: var(--chalk-3); margin-left: 8px; font-size: 12.5px; }
+
+/* quotes: compare offers side by side */
+.quote-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(330px, 1fr)); gap: 14px; }
+.quote { display: flex; flex-direction: column; background: var(--s1); border: 1px solid var(--line); border-radius: var(--r-lg); overflow: hidden; }
+.quote.best { border-color: var(--straw-line); }
+.quote-head { display: flex; align-items: flex-start; gap: 10px; padding: 14px 16px 10px; }
+.quote-head .grow { flex: 1; min-width: 0; }
+.quote-head h3 { margin: 0; font-size: 15px; }
+.quote-head small { display: block; color: var(--chalk-3); font-size: 12.5px; }
+.quote-rate { padding: 0 16px 10px; }
+.quote-rate b { font-size: 24px; font-variant-numeric: tabular-nums; letter-spacing: -.01em; }
+.quote-rate span { color: var(--chalk-3); font-size: 13px; margin-left: 4px; }
+.quote .breakup { margin: 0 16px 12px; }
+.quote .kv-inline { padding: 0 16px 12px; }
+.quote-foot { display: flex; flex-wrap: wrap; gap: 6px; padding: 12px 16px; border-top: 1px solid var(--line); margin-top: auto; background: var(--s2); }
+.quote-foot .grow { flex: 1; }
+.history { padding: 0 16px 12px; display: flex; flex-direction: column; gap: 4px; font-size: 12.5px; }
+.history div { display: flex; gap: 8px; color: var(--chalk-2); }
+.history div b { font-variant-numeric: tabular-nums; color: var(--chalk); }
+.history div.buyer { color: var(--chalk-3); }
+.history summary { cursor: pointer; color: var(--chalk-3); }
+
+.emi-row.overdue td { background: var(--bad-bg); }
+.doc-row { display: flex; align-items: center; gap: 12px; padding: 13px 16px; border-bottom: 1px solid var(--line); }
+.doc-row:last-child { border-bottom: 0; }
+.doc-row .grow { flex: 1; min-width: 0; }
+.doc-row small { display: block; color: var(--chalk-3); }
+
+.meter { height: 8px; border-radius: 99px; background: var(--s2); border: 1px solid var(--line); overflow: hidden; margin: 10px 0 6px; }
+.meter i { display: block; height: 100%; background: var(--straw); border-radius: 99px; }
+
+@media (max-width: 900px) {
+  .buyer-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .cart-line { grid-template-columns: 1fr 1fr; }
+  .cart-line > :first-child { grid-column: 1 / -1; }
+  .item-row { grid-template-columns: 1fr auto; }
+  .item-row > :not(:first-child):not(:last-child):not(.keep) { display: none; }
+  .quote-grid { grid-template-columns: 1fr; }
+}
+a.kpi { color: inherit; text-decoration: none; }
+a.kpi:hover { border-color: var(--line-2); }
+a.kpi:focus-visible { outline: 2px solid var(--straw); outline-offset: 2px; }
+.quote > .note { margin: 0 16px 12px; }
+.cart-line > .btn { margin-top: 27px; }
+.cart-line .afield small.muted { font-size: 11.5px; }
+.company .apage > .card + .card, .company .apage > .note + .card, .company .apage > .card + .note { margin-top: 14px; }

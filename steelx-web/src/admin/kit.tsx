@@ -93,7 +93,7 @@ export async function act<T = Record<string, unknown>>(method: string, path: str
   try {
     const r = await api<T>(method, path, body);
     const msg = (r as { message?: string } | null)?.message;
-    toast(ok ?? msg ?? "Done.");
+    if (ok !== "") toast(ok ?? msg ?? "Done."); // "" = the caller shows its own message
     const dev = r as { dev_invite_url?: string; dev_reset_url?: string } | null;
     if (dev?.dev_invite_url) toast("Test mode: invite link → " + dev.dev_invite_url);
     if (dev?.dev_reset_url) toast("Test mode: reset link → " + dev.dev_reset_url);
@@ -457,7 +457,10 @@ export function Btn({ children, onClick, tone = "quiet", disabled, title, icon: 
 }) {
   const [busy, setBusy] = useState(false);
   const mounted = useRef(true);
-  useEffect(() => () => void (mounted.current = false), []);
+  useEffect(() => {
+    mounted.current = true; // StrictMode mounts twice in development: set it again after the first cleanup
+    return () => void (mounted.current = false);
+  }, []);
   return (
     <button
       className={`btn ${size} btn-${tone}`}
