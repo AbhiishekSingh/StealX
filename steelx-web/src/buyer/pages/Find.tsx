@@ -6,12 +6,15 @@ import { useNavigate } from "react-router-dom";
 import { Btn, Drawer, Field, Note, Page, Segmented, State, Table, Toggle, act, ago, day, inr, num, qs, toast, useLoad } from "../../admin/kit";
 import { Breakup } from "../../stockist/pages/Trade";
 import { useBuyer } from "../BuyerShell";
+import { DeliverTo } from "./Addresses";
+import { PayModePicker } from "../../components/Payment";
 import { Group, SERVICES, SvcPills, calcBreakup, plusDays, svcText, today, useMasters, type Masters, type Svc } from "./common";
 
 type Row = {
   stock_line_id: string; stockist_id: string; stockist: string; warehouse: string; city: string; state: string; item_id: string; item: string;
   category: string; size: string | null; grade: string | null; brand_id: string | null; brand: string | null; available_mt: number;
   min_order_mt: number | null; rate: number | null; rate_updated_at: string | null; price_shown: boolean; services: Record<string, Svc>;
+  pay_terms?: string; pay_label?: string;
 };
 type FindData = { rows: Row[]; total: number; facets: { states: string[]; cities: string[]; categories: string[] } };
 
@@ -91,29 +94,19 @@ export default function Find() {
           </>}
         </State>
       )}
-      {buying && m.data && <BuyDrawer row={buying} m={m.data} onClose={() => setBuying(null)} onDone={() => { setBuying(null); void d.reload(); void s.reload(); }} />}
-      {asking && m.data && <AskDrawer target={asking} m={m.data} onClose={() => setAsking(null)} />}
+      {buying && m.data && <BuyDrawer row={buying} m={m.data} reloadM={() => void m.reload()} onClose={() => setBuying(null)} onDone={() => { setBuying(null); void d.reload(); void s.reload(); }} />}
+      {asking && m.data && <AskDrawer target={asking} m={m.data} reloadM={() => void m.reload()} onClose={() => setAsking(null)} />}
     </Page>
   );
 }
 
-function AddressPick({ m, value, onChange }: { m: Masters; value: string; onChange: (v: string) => void }) {
-  return (
-    <Field label="Deliver to" hint={m.addresses.length ? undefined : "Add a site or warehouse to your company profile first."}>
-      <select className="aselect" value={value} onChange={(e) => onChange(e.target.value)}>
-        <option value="">Choose a delivery address</option>
-        {m.addresses.map((a) => <option key={a.id} value={a.id}>{a.name}, {a.city}</option>)}
-      </select>
-    </Field>
-  );
-}
-
-function BuyDrawer({ row, m, onClose, onDone }: { row: Row; m: Masters; onClose: () => void; onDone: () => void }) {
+function BuyDrawer({ row, m, reloadM, onClose, onDone }: { row: Row; m: Masters; reloadM: () => void; onClose: () => void; onDone: () => void }) {
   const { ctx, reload } = useBuyer();
   const min = row.min_order_mt ?? 0;
   const [qty, setQty] = useState(String(min && min <= row.available_mt ? min : Math.min(10, row.available_mt)));
   const [addr, setAddr] = useState(m.addresses[0]?.id ?? "");
   const [keep, setKeep] = useState<string[]>([]);
+  const [mode, setMode] = useState<"self" | "nbfc">("self");
   const q = Number(qty);
   const b = useMemo(() => calcBreakup(row.rate ?? 0, q || 0, row.services, keep, m.gst_pct), [row, q, keep, m.gst_pct]);
   const belowMin = !!min && q < min && q !== row.available_mt;
@@ -121,7 +114,7 @@ function BuyDrawer({ row, m, onClose, onDone }: { row: Row; m: Masters; onClose:
   return (
     <Drawer open title={`Buy ${row.item}`} sub={`${row.stockist} · ${row.warehouse}, ${row.city}`} onClose={onClose}
       foot={<><Btn tone="ghost" onClick={onClose}>Cancel</Btn><span className="grow" /><Btn tone="primary" disabled={!ok} onClick={async () => {
-        const r = await act<{ deal_no: string; buyer_approved: boolean }>("POST", "/api/v1/buyer/buy", { stock_line_id: row.stock_line_id, qty_mt: q, delivery_warehouse_id: addr, services: keep }, "");
+        const r = await act<{ deal_no: string; buyer_approved: boolean }>("POST", "/api/v1/buyer/buy", { stock_line_id: row.stock_line_id, qty_mt: q, delivery_warehouse_id: addr, services: keep, payment_mode: mode }, "");
         if (r) {
           toast(r.buyer_approved ? `Deal ${r.deal_no} created and approved by you. Waiting for the stockist owner.` : `Deal ${r.deal_no} created. Your Buyer owner needs to approve it.`);
           reload(); onDone();
@@ -131,7 +124,7 @@ function BuyDrawer({ row, m, onClose, onDone }: { row: Row; m: Masters; onClose:
         <Field label="Quantity (MT)" hint={`${num(row.available_mt, 1)} MT available${min ? ` · minimum ${num(min, 1)} MT unless you take all` : ""}`}>
           <input className="ainput" type="number" min={0.1} step="0.5" max={row.available_mt} value={qty} onChange={(e) => setQty(e.target.value)} />
         </Field>
-        <AddressPick m={m} value={addr} onChange={setAddr} />
+        <DeliverTo addresses={m.addresses} value={addr} onChange={setAddr} onAdded={reloadM} />
       </div>
       <Group label="Services from the stockist">
         <div className="choice-list">
@@ -151,12 +144,13 @@ function BuyDrawer({ row, m, onClose, onDone }: { row: Row; m: Masters; onClose:
       {belowMin && <Note tone="warn">The stockist's minimum order here is {num(min, 1)} MT.</Note>}
       {q > row.available_mt && <Note tone="bad">Only {num(row.available_mt, 1)} MT is available.</Note>}
       <Breakup b={b} />
-      <Note>{ctx?.can.approve ? "Buying is your approval as Buyer owner. The stockist owner approves next, then the order goes to your NBFC." : "Your Buyer owner approves this deal, then the stockist owner. The quantity is held for you meanwhile."}</Note>
+      <PayModePicker value={mode} onChange={setMode} nbfc={!!ctx?.nbfc_credit} terms={row.pay_label} />
+      <Note>{ctx?.can.approve ? `Buying is your approval as Buyer owner. The stockist owner approves next, then ${mode === "nbfc" ? "the order goes to your NBFC" : row.pay_terms === "advance" ? "you pay the stockist and they dispatch" : "the stockist dispatches"}.` : "Your Buyer owner approves this deal, then the stockist owner. The quantity is held for you meanwhile."}</Note>
     </Drawer>
   );
 }
 
-export function AskDrawer({ target, m, onClose }: { target: { stockist_id: string; stockist: string; item_id?: string }; m: Masters; onClose: () => void }) {
+export function AskDrawer({ target, m, reloadM, onClose }: { target: { stockist_id: string; stockist: string; item_id?: string }; m: Masters; reloadM: () => void; onClose: () => void }) {
   const nav = useNavigate();
   const [f, setF] = useState({ item_id: target.item_id ?? "", qty: "10", unit: "MT", addr: m.addresses[0]?.id ?? "", required_by: plusDays(7), services: [] as string[], note: "" });
   const ok = f.item_id && Number(f.qty) > 0 && f.addr && f.required_by >= today();
@@ -176,7 +170,7 @@ export function AskDrawer({ target, m, onClose }: { target: { stockist_id: strin
       <div className="grid2">
         <Field label="Quantity"><input className="ainput" type="number" min={0.1} step="0.5" value={f.qty} onChange={(e) => setF({ ...f, qty: e.target.value })} /></Field>
         <Field label="Unit"><select className="aselect" value={f.unit} onChange={(e) => setF({ ...f, unit: e.target.value })}><option value="MT">MT</option><option value="KG">KG</option></select></Field>
-        <AddressPick m={m} value={f.addr} onChange={(v) => setF({ ...f, addr: v })} />
+        <DeliverTo addresses={m.addresses} value={f.addr} onChange={(v) => setF({ ...f, addr: v })} onAdded={reloadM} />
         <Field label="Needed by"><input className="ainput" type="date" min={today()} value={f.required_by} onChange={(e) => setF({ ...f, required_by: e.target.value })} /></Field>
       </div>
       <Group label="Services you'd like priced">

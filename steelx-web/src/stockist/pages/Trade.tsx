@@ -7,6 +7,7 @@ import {
   useOpenParam, useReason, when,
 } from "../../admin/kit";
 import { upload, ApiError } from "../../lib/api";
+import { PayState, PaymentCard, RecordPaymentForm } from "../../components/Payment";
 import { useStockist } from "../StockistShell";
 import type { Masters } from "./Stock";
 
@@ -47,6 +48,7 @@ export function Deals() {
                     ["Item", <>{x.item}{x.brand ? ` · ${x.brand}` : ""}</>], ["From", x.warehouse ?? "—"], ["Quantity", `${num(x.qty_mt, 1)} MT at ${inr(x.rate)}/MT`],
                     ["Came from", x.source === "shown_price" ? "Bought at your shown price" : x.enquiry ?? "Negotiation"],
                     ["Delivery", <>{x.delivery}<small className="muted"> · {x.delivery_terms}</small></>],
+                    ["Payment", x.payment_mode === "self" ? <>Buyer pays you directly<small className="muted"> · {x.pay_terms}</small></> : "NBFC credit"],
                     ["Buyer owner", label(x.buyer_decision)], ["Agreed", <>{when(x.agreed_at)}{x.status === "awaiting_approval" && <small className="muted"> ({hours(x.waiting_hours)} ago{x.reminders_sent ? `, ${x.reminders_sent} reminders` : ""}{x.escalated ? ", escalated to Steel Exchange" : ""})</small>}</>],
                   ]} />
                   <Breakup b={x.breakup} />
@@ -77,11 +79,13 @@ export function Deals() {
 
 // ================================================================ orders & dispatch
 
-const ORDER_TABS: [string, string][] = [["to_confirm", "Confirm payment"], ["to_dispatch", "To dispatch"], ["with_nbfc", "With NBFC"], ["in_transit", "Dispatched"], ["done", "Done"], ["all", "All"]];
+const ORDER_TABS: [string, string][] = [["to_confirm", "Confirm payment"], ["to_dispatch", "To dispatch"], ["buyer_to_pay", "Buyer to pay"],
+  ["to_collect", "Money to collect"], ["with_nbfc", "With NBFC"], ["in_transit", "Dispatched"], ["done", "Done"], ["all", "All"]];
+const STAGE: Record<string, string> = { awaiting_payment: "Waiting for buyer's payment", to_dispatch: "To dispatch", paid: "Paid", waiting_nbfc: "Waiting for NBFC" };
 
 export function Orders() {
   const { ctx } = useStockist();
-  const [tab, setTab] = useState("to_dispatch");
+  const [tab, setTab] = useState(() => new URLSearchParams(location.search).get("tab") ?? "to_dispatch");
   const o = useLoad<any[]>(`/api/v1/stockist/orders?tab=${tab}`);
   const [open, setOpen] = useOpenParam();
   return (
@@ -94,8 +98,10 @@ export function Orders() {
           { key: "item", label: "Item", render: (r) => <>{r.item}<small>{[r.brand, r.warehouse].filter(Boolean).join(" · ")}</small></> },
           { key: "qty", label: "Quantity", num: true, render: (r) => <>{num(r.qty_mt, 1)} MT{r.dispatched_mt > 0 && r.remaining_mt > 0 && <small>{num(r.remaining_mt, 1)} MT left</small>}</> },
           { key: "value", label: "Value", num: true, render: (r) => inr(r.value) },
-          { key: "pay", label: "NBFC payment", render: (r) => r.payment ? <>{inr(r.payment.amount)}<small className="mono">{r.payment.reference}</small></> : <span className="muted">Not yet</span> },
-          { key: "st", label: "Status", render: (r) => r.can_confirm_payment ? <span className="badge warn">Confirm payment</span> : r.can_dispatch ? <span className="badge info">Ready to dispatch</span> : <Badge v={r.status} /> },
+          { key: "pay", label: "Payment", render: (r) => r.payment_mode === "self"
+            ? <><PayState pay={r.pay} side="stockist" /><small>{r.pay?.label}{r.pay?.due_at && !["received", "sent"].includes(r.pay.state) ? ` · by ${day(r.pay.due_at)}` : ""}</small></>
+            : r.payment ? <>{inr(r.payment.amount)}<small className="mono">NBFC · {r.payment.reference}</small></> : <span className="muted">NBFC: not yet</span> },
+          { key: "st", label: "Status", render: (r) => r.can_confirm_payment ? <span className="badge warn">Confirm payment</span> : r.can_dispatch ? <span className="badge info">Ready to dispatch</span> : <Badge v={r.status} text={STAGE[r.status]} /> },
         ]} />
       </State>
       {open && <OrderDrawer id={open} onClose={() => setOpen(null)} onChange={() => void o.reload()} />}
@@ -107,23 +113,36 @@ function OrderDrawer({ id, onClose, onChange }: { id: string; onClose: () => voi
   const { ctx, reload: reloadCtx } = useStockist();
   const o = useLoad<any>(`/api/v1/stockist/orders/${id}`);
   const [dispatching, setDispatching] = useState(false);
+  const [recording, setRecording] = useState(false);
   const { ask, node } = useReason();
   const dlg = useDialog();
   const x = o.data;
   const after = () => { void o.reload(); onChange(); reloadCtx(); };
-  const cancellable = x && ["waiting_nbfc", "on_hold", "confirmed"].includes(x.status) && !x.payment;
+  const cancellable = x && x.can_cancel;
+  const self = x?.payment_mode === "self";
+  const canMoney = !!(ctx?.can.dispatch || ctx?.can.deals);
   return (
     <Drawer open wide title={x?.order_no ?? "Order"} sub={x && `${x.buyer} · ${x.deal_no}`} onClose={onClose}
       foot={x && <>
         {ctx?.can.deals && cancellable && (x.cancellation?.status !== "pending" || !x.cancellation?.stockist_agreed) && (
           <Btn tone="danger" onClick={async () => {
             const reason = await ask(x.cancellation?.buyer_agreed ? "Agree to cancel this order" : "Ask to cancel this order", {
-              hint: x.cancellation?.buyer_agreed ? `The buyer asked to cancel: ${x.cancellation.reason}` : "The buyer owner must agree too. Possible only before the NBFC pays.",
+              hint: x.cancellation?.buyer_agreed ? `The buyer asked to cancel: ${x.cancellation.reason}` : "The buyer owner must agree too. Possible only before any payment or dispatch.",
               confirm: x.cancellation?.buyer_agreed ? "Agree and cancel" : "Ask to cancel", danger: true, chips: ["Agree with buyer", "Stock no longer available"] });
             if (reason && await act("POST", `/api/v1/stockist/orders/${x.id}/cancel`, { reason })) after();
           }}>{x.cancellation?.buyer_agreed ? "Agree to cancel" : "Ask to cancel"}</Btn>)}
         <span className="grow" />
-        {ctx?.can.dispatch && x.can_confirm_payment && <Btn tone="primary" onClick={async () => {
+        {canMoney && self && x.can_confirm_payment && <Btn tone="danger" onClick={async () => {
+          const reason = await ask("Payment not received", { hint: `The buyer reported ${x.pay.sent.reference}. They'll be told to check with their bank and report it again.`,
+            chips: ["Not in our bank account yet", "Amount doesn't match", "Reference not found"], confirm: "Tell the buyer", danger: true });
+          if (reason && await act("POST", `/api/v1/stockist/orders/${x.id}/payment-not-received`, { reason }, "The buyer was told.")) after();
+        }}>Not received</Btn>}
+        {canMoney && self && x.can_confirm_payment && <Btn tone="primary" onClick={async () => {
+          if (await dlg.confirm("Confirm payment received", `${inr(x.pay.sent.amount)}, reference ${x.pay.sent.reference}. Confirm only after checking your bank account.`, { confirm: "Payment received" })
+            && await act("POST", `/api/v1/stockist/orders/${x.id}/confirm-payment`, undefined, x.status === "awaiting_payment" ? "Payment confirmed. You can dispatch now." : "Payment confirmed.")) after();
+        }}>Confirm payment received</Btn>}
+        {canMoney && self && x.can_record_payment && <Btn onClick={() => setRecording(true)}>Record payment received</Btn>}
+        {ctx?.can.dispatch && !self && x.can_confirm_payment && <Btn tone="primary" onClick={async () => {
           if (await dlg.confirm("Confirm NBFC payment received", `${inr(x.payment.amount)}, reference ${x.payment.reference}. Confirm only after checking your bank account.`, { confirm: "Payment received" })
             && await act("POST", `/api/v1/stockist/orders/${x.id}/confirm-payment`, undefined, "Payment confirmed. You can dispatch now.")) after();
         }}>Confirm payment received</Btn>}
@@ -133,15 +152,18 @@ function OrderDrawer({ id, onClose, onChange }: { id: string; onClose: () => voi
         {x && (
           <>
             {x.cancellation?.status === "pending" && <Note tone="warn">{x.cancellation.requested_side === "buyer" ? "The buyer asked to cancel" : "You asked to cancel"}: {x.cancellation.reason}. {x.cancellation.stockist_agreed && !x.cancellation.buyer_agreed ? "Waiting for the buyer owner." : ""}</Note>}
-            {x.status === "paid" && !x.payment_confirmed_at && <Note>The NBFC has paid. Check your bank account and confirm the payment before dispatching.</Note>}
+            {x.status === "awaiting_payment" && <Note>{x.pay?.state === "sent" ? "The buyer reported paying. Check your bank account, then confirm." : `Waiting for the buyer to pay ${inr(x.value)} in advance${x.pay?.due_at ? ` by ${when(x.pay.due_at)}` : ""}. Don't dispatch before the money arrives.`}</Note>}
+            {x.status === "to_dispatch" && x.remaining_mt > 0 && <Note>{x.pay?.label}: you can dispatch now. The buyer pays {x.pay?.terms === "on_delivery" ? "when the goods are received" : `within ${x.pay?.credit_days} days of dispatch`}.</Note>}
+            {!self && x.status === "paid" && !x.payment_confirmed_at && <Note>The NBFC has paid. Check your bank account and confirm the payment before dispatching.</Note>}
             {x.status === "on_hold" && <Note tone="warn">The NBFC is holding this order: {x.hold_reason}</Note>}
             <KV items={[
               ["Status", <Badge v={x.status} />], ["Item", <>{x.item}{x.brand ? ` · ${x.brand}` : ""}</>], ["From", x.warehouse ?? "—"],
               ["Quantity", `${num(x.qty_mt, 1)} MT · dispatched ${num(x.dispatched_mt, 1)} · left ${num(x.remaining_mt, 1)}`],
               ["Delivery", <>{x.delivery} <small className="muted">· {x.stockist_delivers ? "You deliver" : "Ex-warehouse: buyer collects"}</small></>],
-              ["NBFC payment", x.payment ? <>{inr(x.payment.amount)} on {day(x.payment.at)} <span className="mono">{x.payment.reference}</span>{x.payment_confirmed_at && <small className="muted"> · confirmed {when(x.payment_confirmed_at)}</small>}</> : "Not paid yet"],
+              ...(self ? [] : [["NBFC payment", x.payment ? <>{inr(x.payment.amount)} on {day(x.payment.at)} <span className="mono">{x.payment.reference}</span>{x.payment_confirmed_at && <small className="muted"> · confirmed {when(x.payment_confirmed_at)}</small>}</> : "Not paid yet"] as [string, any]]),
             ]} />
             <Breakup b={x.breakup} />
+            <PaymentCard pay={x.pay} side="stockist" proofBase={`/api/v1/stockist/orders/${x.id}`} />
             <h3 className="section-title">Dispatches</h3>
             {x.dispatches.length ? x.dispatches.map((s: any) => (
               <div key={s.id} className="board-item approval">
@@ -156,7 +178,7 @@ function OrderDrawer({ id, onClose, onChange }: { id: string; onClose: () => voi
               </div>
             )) : x.legacy_dispatch ? <p className="muted">Dispatched: vehicle {x.legacy_dispatch.vehicle}, LR {x.legacy_dispatch.lr_no}.</p> : <p className="muted">Nothing dispatched yet.</p>}
             {x.payments.length > 0 && (<>
-              <h3 className="section-title">Payment attempts</h3>
+              <h3 className="section-title">{self ? "Payment history" : "Payment attempts"}</h3>
               <Table compact rows={x.payments} rowKey={(p) => String(p.attempt)} cols={[
                 { key: "a", label: "#", render: (p) => p.attempt }, { key: "s", label: "Status", render: (p) => <Badge v={p.status} /> },
                 { key: "amt", label: "Amount", num: true, render: (p) => inr(p.amount) }, { key: "r", label: "Reference", render: (p) => p.reference ?? p.error ?? "—" },
@@ -166,6 +188,7 @@ function OrderDrawer({ id, onClose, onChange }: { id: string; onClose: () => voi
           </>
         )}
       </State>
+      {recording && x && <RecordPaymentForm order={x} onClose={() => setRecording(false)} onDone={() => { setRecording(false); after(); }} />}
       {dispatching && x && <DispatchForm order={x} onClose={() => setDispatching(false)} onDone={() => { setDispatching(false); after(); }} />}
       {node}{dlg.node}
     </Drawer>

@@ -11,6 +11,7 @@ import { upload, ApiError } from "../../lib/api";
 import { Breakup } from "../../stockist/pages/Trade";
 import { useBuyer } from "../BuyerShell";
 import { Group, useMasters } from "./common";
+import { PayForm, PayState, PaymentCard } from "../../components/Payment";
 
 // ================================================================ deal approvals
 
@@ -38,6 +39,7 @@ export function Deals() {
                     ["Stockist", x.stockist],
                     ["Item", <>{x.item}{x.brand ? ` · ${x.brand}` : ""}</>], ["From", x.warehouse ?? "—"], ["Quantity", `${num(x.qty_mt, 1)} MT at ${inr(x.rate)}/MT`],
                     ["Came from", x.source === "shown_price" ? "Bought at the shown price" : x.enquiry ?? "Negotiation"],
+                    ["Payment", x.payment_mode === "self" ? <>Pay the stockist yourself<small className="muted"> · {x.pay_terms}</small></> : "NBFC credit"],
                     ["Delivery", <>{x.delivery}<small className="muted"> · {x.delivery_terms}</small></>],
                     ["Stockist owner", label(x.stockist_decision)],
                     ["Agreed", <>{when(x.agreed_at)}{x.status === "awaiting_approval" && <small className="muted"> ({hours(x.waiting_hours)} ago{x.escalated ? ", escalated to Steel Exchange" : ""})</small>}</>],
@@ -48,7 +50,7 @@ export function Deals() {
                     <div className="row-actions" style={{ marginTop: 12 }}>
                       <Btn tone="primary" onClick={async () => {
                         const r = await act<{ order_no: string | null }>("POST", `/api/v1/buyer/deals/${x.id}/approve`, undefined, "");
-                        if (r) { toast(r.order_no ? `Deal approved. Order ${r.order_no} created and sent to your NBFC.` : "Deal approved. Waiting for the stockist owner now."); void d.reload(); reloadCtx(); }
+                        if (r) { toast(r.order_no ? `Deal approved. Order ${r.order_no} created${x.payment_mode === "nbfc" ? " and sent to your NBFC" : ""}.` : "Deal approved. Waiting for the stockist owner now."); void d.reload(); reloadCtx(); }
                       }}>Approve deal</Btn>
                       <Btn tone="danger" onClick={async () => {
                         const reason = await ask(`Reject ${x.deal_no}`, { chips: m.data?.reasons.deal_rejection, confirm: "Reject deal", danger: true,
@@ -70,19 +72,20 @@ export function Deals() {
 
 // ================================================================ orders & delivery
 
-const ORDER_TABS: [string, string][] = [["with_nbfc", "With NBFC"], ["on_the_way", "On the way"], ["to_accept", "To accept"], ["done", "Done"], ["all", "All"]];
+const ORDER_TABS: [string, string][] = [["to_pay", "To pay"], ["with_nbfc", "With NBFC"], ["on_the_way", "On the way"], ["to_accept", "To accept"], ["done", "Done"], ["all", "All"]];
 const STAGE: Record<string, string> = {
-  waiting_nbfc: "Waiting for NBFC", on_hold: "NBFC on hold", confirmed: "Confirmed by NBFC", paid: "Paid, to dispatch", partly_dispatched: "Partly dispatched",
+  awaiting_payment: "Waiting for your payment", to_dispatch: "To dispatch", waiting_nbfc: "Waiting for NBFC", on_hold: "NBFC on hold", confirmed: "Confirmed by NBFC", paid: "Paid, to dispatch", partly_dispatched: "Partly dispatched",
   dispatched: "Dispatched", delivered: "Delivered, to accept", accepted: "Accepted", disputed: "Disputed", cancelled: "Cancelled",
 };
 
 export function Orders() {
-  const [tab, setTab] = useState("all");
+  const { ctx } = useBuyer();
+  const [tab, setTab] = useState(() => new URLSearchParams(location.search).get("tab") ?? "all");
   const o = useLoad<any[]>(`/api/v1/buyer/orders?tab=${tab}`);
   const [open, setOpen] = useOpenParam();
   return (
     <Page title="Orders & delivery">
-      <Tabs tabs={ORDER_TABS.map(([k, l]) => [k, l] as [string, string])} value={tab} onChange={setTab} />
+      <Tabs tabs={ORDER_TABS.map(([k, l]) => [k, l, k === "to_pay" ? ctx?.counts.to_pay : undefined] as [string, string, number?])} value={tab} onChange={setTab} />
       <State loading={o.loading && !o.data} error={o.error}>
         <Table rows={o.data ?? []} onRow={(r) => setOpen(r.id)} empty="No orders here" cols={[
           { key: "no", label: "Order", render: (r) => <><b>{r.order_no}</b><small>{day(r.created_at)}</small></> },
@@ -91,6 +94,7 @@ export function Orders() {
           { key: "qty", label: "Quantity", num: true, render: (r) => <>{num(r.qty_mt, 1)} MT{r.dispatched_mt > 0 && r.dispatched_mt < r.qty_mt && <small>{num(r.dispatched_mt, 1)} MT sent</small>}</> },
           { key: "value", label: "Value", num: true, render: (r) => inr(r.value) },
           { key: "s", label: "Status", render: (r) => <><Badge v={r.status} text={STAGE[r.status]} />{r.status === "delivered" && r.window_ends && <small>accept by {when(r.window_ends)}</small>}</> },
+          { key: "p", label: "Payment", render: (r) => <><PayState pay={r.payment} />{r.payment?.due_at && !["received", "sent"].includes(r.payment.state) && <small>by {day(r.payment.due_at)}</small>}</> },
         ]} />
       </State>
       {open && <OrderDrawer id={open} onClose={() => setOpen(null)} onChange={() => void o.reload()} />}
@@ -105,18 +109,19 @@ function OrderDrawer({ id, onClose, onChange }: { id: string; onClose: () => voi
   const { ask, node } = useReason();
   const dlg = useDialog();
   const [disputing, setDisputing] = useState(false);
+  const [paying, setPaying] = useState(false);
   const x = o.data;
   const after = () => { void o.reload(); onChange(); reloadCtx(); };
   const owner = !!ctx?.can.approve;
   const delivery = !!ctx?.can.delivery;
   const c = x?.cancellation;
   return (
-    <Drawer open wide title={x?.order_no ?? "Order"} sub={x && `${x.stockist} · ${x.deal_no} · NBFC ${x.nbfc ?? "—"}`} onClose={onClose}
+    <Drawer open wide title={x?.order_no ?? "Order"} sub={x && `${x.stockist} · ${x.deal_no} · ${x.payment_mode === "self" ? "You pay the stockist" : `NBFC ${x.nbfc ?? "—"}`}`} onClose={onClose}
       foot={x && <>
         {owner && x.can_cancel && !(c?.status === "pending" && c.buyer_agreed) && (
           <Btn tone="danger" onClick={async () => {
             const reason = await ask(c?.stockist_agreed ? "Agree to cancel this order" : "Ask to cancel this order", {
-              hint: c?.stockist_agreed ? `The stockist asked to cancel: ${c.reason}` : "The stockist owner must agree too. Possible only before the NBFC pays.",
+              hint: c?.stockist_agreed ? `The stockist asked to cancel: ${c.reason}` : "The stockist owner must agree too. Possible only before any payment or dispatch.",
               chips: m.data?.reasons.cancellation, confirm: c?.stockist_agreed ? "Agree and cancel" : "Ask to cancel", danger: true });
             if (reason) {
               const r = await act<{ result: string }>("POST", `/api/v1/buyer/orders/${x.id}/cancel`, { reason }, "");
@@ -132,6 +137,7 @@ function OrderDrawer({ id, onClose, onChange }: { id: string; onClose: () => voi
           }
         }}>Reduce quantity</Btn>}
         <span className="grow" />
+        {owner && x.can_pay && <Btn tone={x.status === "awaiting_payment" || x.payment.state === "overdue" ? "primary" : undefined} onClick={() => setPaying(true)}>Mark as paid</Btn>}
         {delivery && ["dispatched", "delivered"].includes(x.status) && <Btn tone="danger" onClick={() => setDisputing(true)}>Raise a dispute</Btn>}
         {delivery && x.status === "dispatched" && <Btn tone="primary" icon={PackageCheck} onClick={async () => {
           if (await dlg.confirm("Confirm the goods reached you", `You'll then have ${m.data?.delivery_window_hours ?? 48} hours to accept the delivery or raise a dispute. After that it counts as accepted.`, { confirm: "Goods received" })) {
@@ -147,6 +153,8 @@ function OrderDrawer({ id, onClose, onChange }: { id: string; onClose: () => voi
       <State loading={o.loading && !o.data} error={o.error}>
         {x && (
           <>
+            {x.status === "awaiting_payment" && x.can_pay && <Note tone="warn">Pay {inr(x.payment.amount)} to {x.stockist} by {when(x.payment.due_at)}, then mark it paid. {owner ? "" : "Your Buyer owner marks payments."} Unpaid orders are cancelled after that and the stock is released.</Note>}
+            {x.payment?.state === "sent" && <Note>Payment reported. The stockist will confirm once it reaches their bank{x.status === "awaiting_payment" ? ", then dispatch" : ""}.</Note>}
             {x.status === "on_hold" && <Note tone="warn">The NBFC is holding this order: {x.hold_reason}. {owner ? "Reduce the quantity or ask to cancel." : "Your Buyer owner can reduce the quantity."}</Note>}
             {c?.status === "pending" && <Note tone="warn">{c.requested_side === "buyer" ? "You asked to cancel" : "The stockist asked to cancel"}: {c.reason}. {c.buyer_agreed && !c.stockist_agreed ? "Waiting for the stockist owner." : ""}</Note>}
             {x.status === "delivered" && x.window_ends && <Note>Accept the delivery or raise a dispute by {when(x.window_ends)}. After that it's accepted automatically.</Note>}
@@ -155,10 +163,11 @@ function OrderDrawer({ id, onClose, onChange }: { id: string; onClose: () => voi
               ["Status", <Badge v={x.status} text={STAGE[x.status]} />], ["Item", <>{x.item}{x.brand ? ` · ${x.brand}` : ""}</>],
               ["Quantity", `${num(x.qty_mt, 1)} MT at ${inr(x.rate)}/MT · dispatched ${num(x.dispatched_mt, 1)} MT`],
               ["Delivery", <>{x.delivery} <small className="muted">· {x.stockist_delivers ? "Stockist delivers" : "Ex-warehouse: you collect"}</small></>],
-              ["Paid by NBFC", x.paid_at ? when(x.paid_at) : "Not yet"], ["Delivered", x.delivered_at ? when(x.delivered_at) : "—"],
+              ...(x.payment_mode === "nbfc" ? [["Paid by NBFC", x.paid_at ? when(x.paid_at) : "Not yet"] as [string, any]] : []), ["Delivered", x.delivered_at ? when(x.delivered_at) : "—"],
               ["Accepted", x.accepted_at ? <>{when(x.accepted_at)}{x.auto_accepted && <small className="muted"> (automatically, window ended)</small>}</> : "—"],
             ]} />
             <Breakup b={x.breakup} />
+            <PaymentCard pay={x.payment} proofBase={`/api/v1/buyer/orders/${x.id}`} />
             <h3 className="section-title">Dispatches</h3>
             {x.dispatches.length ? x.dispatches.map((s: any) => (
               <div key={s.seq} className="board-item approval">
@@ -182,6 +191,7 @@ function OrderDrawer({ id, onClose, onChange }: { id: string; onClose: () => voi
           </>
         )}
       </State>
+      {paying && x && <PayForm order={x} onClose={() => setPaying(false)} onDone={() => { setPaying(false); toast("Payment reported. The stockist will confirm it."); after(); }} />}
       {disputing && x && m.data && <DisputeForm order={x} kinds={m.data.reasons.dispute_type} onClose={() => setDisputing(false)} onDone={() => { setDisputing(false); after(); }} />}
       {node}{dlg.node}
     </Drawer>

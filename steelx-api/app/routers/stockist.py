@@ -14,6 +14,7 @@ from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session
 
 from app import permissions
+from app.trade_common import terms_label
 from app.admin_common import bad, get_setting, mask_tail, need_reason, notify, rec
 from app.db import get_db, mark_stock_move
 from app.deps import ClientCtx, Principal, client_ctx
@@ -55,7 +56,31 @@ def context(p: Principal = Depends(stockist()), db: Session = Depends(get_db)):
         "warehouses": [{"id": str(w.id), "name": w.name, "city": w.city, "state": w.state} for w in whs],
         "counts": _counts(db, p, {w.id for w in whs}),
         "cutoff": get_setting(db, "stock_cutoff_time"), "cutoff_passed": cutoff_passed(db),
+        "pay_terms": {"terms": org.default_pay_terms or "advance", "credit_days": org.default_credit_days,
+                      "label": terms_label(org.default_pay_terms or "advance", org.default_credit_days)},
     }
+
+
+class PayTermsIn(BaseModel):
+    terms: str
+    credit_days: int | None = None
+
+
+@router.put("/payment-terms")
+def set_pay_terms(body: PayTermsIn, p: Principal = Depends(stockist("company.manage")), ctx: ClientCtx = Depends(client_ctx),
+                  db: Session = Depends(get_db)):
+    """The company's usual payment terms: used for Buy at shown price and as the starting terms on new quotes.
+    Deals already agreed keep the terms they were agreed on."""
+    from app.trade_common import check_terms
+
+    terms, days = check_terms(body.terms, body.credit_days)
+    org = p.user.org
+    before = {"terms": org.default_pay_terms, "credit_days": org.default_credit_days}
+    org.default_pay_terms, org.default_credit_days = terms, days
+    rec(db, p, ctx, "company.pay_terms", entity_type="organisation", entity_id=str(org.id),
+        changes={"terms": [before["terms"], terms], "credit_days": [before["credit_days"], days]})
+    db.commit()
+    return {"terms": terms, "credit_days": days, "label": terms_label(terms, days)}
 
 
 def _counts(db: Session, p: Principal, wh: set) -> dict:
@@ -73,8 +98,11 @@ def _counts(db: Session, p: Principal, wh: set) -> dict:
         out["deals"] = db.scalar(select(func.count()).select_from(Deal).where(
             Deal.stockist_org_id == org, Deal.status == "awaiting_approval", Deal.stockist_decision == "pending")) or 0
     if p.perms.has("dispatch.manage"):
+        from app.trade_common import latest_pending_ids
+
+        pending = latest_pending_ids()
         q = select(func.count()).select_from(Order).join(Deal, Deal.id == Order.deal_id).where(
-            Order.stockist_org_id == org, Order.status == "paid")
+            Order.stockist_org_id == org, Order.status.in_(["paid", "to_dispatch"]) | Order.id.in_(pending))
         if not all_warehouses(p):
             q = q.where(Deal.warehouse_id.in_(wh) if wh else False)
         out["orders"] = db.scalar(q) or 0

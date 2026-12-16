@@ -173,7 +173,7 @@ export function Ent({ name, sub, round, to }: { name: string; sub?: ReactNode; r
 const TONES: Record<string, string> = {
   active: "good", approved: "good", success: "good", succeeded: "good", delivered: "good", accepted: "good", closed: "quiet",
   ok: "good", live: "good", collected: "good", completed: "good", applied: "good", decided: "quiet", converted: "good",
-  pending: "warn", pending_verification: "warn", waiting_nbfc: "warn", awaiting_approval: "warn", invited: "warn", open: "warn",
+  pending: "warn", pending_verification: "warn", waiting_nbfc: "warn", awaiting_payment: "warn", to_dispatch: "good", awaiting_approval: "warn", invited: "warn", open: "warn",
   info_requested: "warn", reupload: "warn", received: "warn", in_progress: "warn", issued: "warn", test: "warn", manual: "warn",
   on_hold: "bad", failed: "bad", rejected: "bad", suspended: "bad", expired: "bad", disputed: "bad", down: "bad", denied: "bad",
   cancelled: "quiet", deactivated: "quiet", sold_out: "quiet", hidden_cutoff: "bad", not_connected: "quiet", never: "quiet", pending_o1: "quiet",

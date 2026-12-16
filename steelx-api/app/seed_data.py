@@ -48,6 +48,7 @@ PERMISSIONS: dict[str, tuple[str, str, str]] = {
     "company.view": ("See your company profile, documents and your own activity", "company", "normal"),
     "company.manage": ("Upload company documents and ask Steel Exchange to change the company profile", "company", "normal"),
     "support.raise": ("Raise and follow help & support tickets", "company", "normal"),
+    "address.manage": ("Add delivery addresses and switch them off", "company", "normal"),
     "warehouse.manage": ("Add warehouses, set services, and work on every warehouse of the company", "company", "normal"),
     "order.view": ("See your company's orders and their status", "fulfilment", "normal"),
     "credit.manage": ("Give consent to NBFCs and upload the documents they ask for", "finance", "normal"),
@@ -142,6 +143,7 @@ ROLES: dict[str, tuple[str, str, str, dict[str, tuple[str, str]]]] = {
         "warehouse.manage": ("own_org", "yes"), "order.view": ("own_org", "yes"),
     }),
     "buyer_owner": ("Buyer owner", "buyer", "app", {
+        "address.manage": ("own_org", "yes"),
         "company.view": ("own_org", "yes"), "company.manage": ("own_org", "yes"), "support.raise": ("own_org", "yes"),
         "product.view": ("all", "approved_only"), "requirement.post": ("own_org", "yes"),
         "price.negotiate": ("own_org", "yes"), "deal.buy_shown": ("own_org", "yes"),
@@ -150,6 +152,7 @@ ROLES: dict[str, tuple[str, str, str, dict[str, tuple[str, str]]]] = {
         "staff.manage": ("own_org", "yes"), "order.view": ("own_org", "yes"), "credit.manage": ("own_org", "yes"),
     }),
     "purchase_manager": ("Purchase manager", "buyer", "web", {
+        "address.manage": ("own_org", "yes"),
         "company.view": ("own_org", "yes"), "support.raise": ("own_org", "yes"),
         "product.view": ("all", "approved_only"), "requirement.post": ("own_org", "yes"),
         "price.negotiate": ("own_org", "yes"), "deal.buy_shown": ("own_org", "yes"),
@@ -182,6 +185,7 @@ SETTINGS = {
     "view_as_minutes": ("\"View as user\" duration", 30, "number", "How long a support view lasts.", (5, 120), "minutes"),
     "second_admin_for_money": ("Second Super admin for money rights", True, "bool", "Money and privileged access changes wait for a different Super admin (O5).", None, None),
     "stock_reminder_minutes": ("Remind stockists before the cutoff", 60, "number", "Minutes before the daily cutoff when stockists with unconfirmed stock get a reminder.", (10, 360), "minutes"),
+    "self_pay_advance_days": ("Days to pay an advance order", 3, "number", "A pay-myself order with full payment before dispatch is cancelled, and its stock released, if the buyer hasn't paid within this many days.", (1, 30), "days"),
     "delivery_window_reminder_hours": ("Remind buyers before the delivery window ends", 12, "number", "Hours before auto-acceptance when the Buyer owner is reminded to accept or dispute.", (1, 72), "hours"),
     "job_max_attempts": ("Background job attempts", 3, "number", "A failed job is retried with a growing wait (5, 10, 20 min…) up to this many attempts, then all Super admins are alerted.", (1, 6), "attempts"),
     "gst_percent": ("GST on steel and services", 18, "number", "Used for the price breakup on quotes, deals and orders.", (0, 40), "%"),

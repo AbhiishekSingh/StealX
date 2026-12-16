@@ -23,6 +23,7 @@ export type Ctx = {
   counts: Record<string, number>;
   cutoff: string;
   cutoff_passed: boolean;
+  pay_terms?: { terms: "advance" | "on_delivery" | "credit"; credit_days: number | null; label: string };
 };
 
 const StockistCtx = createContext<{ ctx: Ctx | null; reload: () => void }>({ ctx: null, reload: () => undefined });

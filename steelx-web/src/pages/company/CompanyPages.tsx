@@ -2,6 +2,7 @@
 // Pages every company user has (FINAL_MODULES_FEATURES §1), shared by the stockist and buyer workspaces:
 // company profile with documents, my activity, help & support. Details can't be edited here: changes go
 // through Steel Exchange support and are re-verified.
+import { PayTermsCard } from "../../components/Payment";
 import { FileText, LifeBuoy, Upload } from "lucide-react";
 import { useRef, useState } from "react";
 
@@ -64,6 +65,7 @@ export function Profile({ base }: { base: string }) {
               { key: "s", label: "Status", render: (a) => <Badge v={a.status} /> },
             ]} />
           </Card>
+          {base === "/stockist" && <PayTermsCard canEdit={!!x.can.manage} />}
           <Card title={x.items_label}>
             {x.items.length ? <div className="chips-wrap">{x.items.map((i: any) => <span key={i.id} className="chip">{i.name}</span>)}</div> : <Empty title="No items yet" />}
           </Card>

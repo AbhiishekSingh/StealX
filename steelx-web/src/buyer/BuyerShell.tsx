@@ -2,7 +2,7 @@
 // grouped sidebar with counts, breadcrumbs, notifications. Links show only what this person may do;
 // the API enforces every right regardless.
 import {
-  Bell, Building2, ChevronRight, ClipboardList, CreditCard, History, LifeBuoy, Gavel, Handshake, LayoutDashboard, LogOut, PanelLeftClose, PanelLeftOpen, Search,
+  Bell, Building2, ChevronRight, ClipboardList, CreditCard, History, LifeBuoy, MapPin, Gavel, Handshake, LayoutDashboard, LogOut, PanelLeftClose, PanelLeftOpen, Search,
   SlidersHorizontal, Truck, Users, type LucideIcon,
 } from "lucide-react";
 import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from "react";
@@ -19,6 +19,7 @@ export type Ctx = {
   can: Record<string, boolean>;
   verified: boolean;
   counts: Record<string, number>;
+  nbfc_credit?: boolean;
 };
 
 const BuyerCtx = createContext<{ ctx: Ctx | null; reload: () => void }>({ ctx: null, reload: () => undefined });
@@ -31,7 +32,7 @@ const NAV: { group: string; items: [string, string, string, LucideIcon, string][
     ["deals", "Deal approvals", "/buyer/deals", Handshake, "negotiations"]] },
   { group: "After the deal", items: [["orders", "Orders & delivery", "/buyer/orders", Truck, "orders"], ["disputes", "Disputes", "/buyer/disputes", Gavel, "orders"]] },
   { group: "Company", items: [["credit", "Credit & EMIs", "/buyer/credit", CreditCard, "orders"], ["team", "Team", "/buyer/team", Users, "team"],
-    ["profile", "Company profile", "/buyer/profile", Building2, "profile"], ["support", "Help & support", "/buyer/support", LifeBuoy, "support"]] },
+    ["addresses", "Delivery addresses", "/buyer/addresses", MapPin, "addresses"], ["profile", "Company profile", "/buyer/profile", Building2, "profile"], ["support", "Help & support", "/buyer/support", LifeBuoy, "support"]] },
 ];
 const HOT = new Set(["enquiries", "deals", "disputes", "credit"]);
 

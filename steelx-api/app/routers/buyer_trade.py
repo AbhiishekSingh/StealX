@@ -7,7 +7,7 @@ from datetime import timedelta
 from fastapi import APIRouter, Depends, File, Form, Query, UploadFile
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
 from app import storage
@@ -24,7 +24,10 @@ from app.security import utcnow
 from app.stockist_common import (
     SERVICES, available, brand_name, breakup, buyer_visible, f, hours_since, iso, masters, next_no, org_people_with,
 )
-from app.trade_common import both_approved, hold_stock, order_qty, release, reopen_if_open
+from app.trade_common import (
+    CANCELLABLE, both_approved, check_payment_mode, latest_pending, paid_or_sent_ids, hold_stock, order_qty, payment_info, release, reopen_if_open, start_due_clock,
+    terms_label,
+)
 
 router = APIRouter(prefix="/api/v1/buyer", tags=["buyer trade"])
 CONSENT_TEXT_VERSION = "nbfc-1.0"
@@ -37,6 +40,7 @@ class BuyIn(BaseModel):
     qty_mt: float = Field(gt=0, le=100000)
     delivery_warehouse_id: uuid.UUID
     services: list[str] = []
+    payment_mode: str = "self"
 
 
 @router.post("/buy")
@@ -69,6 +73,8 @@ def buy_shown(body: BuyIn, p: Principal = Depends(buyer("deal.buy_shown")), ctx:
         if x.mode == "on_request":
             raise bad(422, "service_on_request", f"{k.title()} is priced on request here. Use Ask this stockist to get a price.")
         services[k] = {"mode": x.mode, "rate": f(x.rate)}
+    mode = check_payment_mode(db, p.user.org, body.payment_mode)
+    terms, days = (st.default_pay_terms or "advance", st.default_credit_days) if mode == "self" else (None, None)
     hold_stock(db, s.id, qty)
     now = utcnow()
     owner = p.perms.has("deal.approve")
@@ -79,14 +85,16 @@ def buy_shown(body: BuyIn, p: Principal = Depends(buyer("deal.buy_shown")), ctx:
                        "stockist": {"name": _name(st), "city": st.city}, "buyer": {"name": _name(p.user.org), "city": p.user.org.city},
                        "warehouse": w.name, "delivery": addr.address or f"{addr.city}, {addr.state}"},
              agreed_at=now, warehouse_id=w.id, brand_id=s.brand_id, stock_line_id=s.id, held_mt=qty, services=services,
-             buyer_decision="approved" if owner else "pending")
+             buyer_decision="approved" if owner else "pending", payment_mode=mode, pay_terms=terms,
+             credit_days=days if terms == "credit" else None)
     db.add(d)
     db.flush()
     if owner:
         db.add(DealApproval(deal_id=d.id, side="buyer", decision="approved", by_user=p.user.id, role_snapshot="Buyer owner", at=now,
                             reason="Bought by the Buyer owner"))
     rec(db, p, ctx, "deal.buy_shown", entity_type="deal", entity_id=str(d.id),
-        changes={"deal_no": d.deal_no, "item": it.name, "qty_mt": qty, "rate": float(s.rate), "services": sorted(services)},
+        changes={"deal_no": d.deal_no, "item": it.name, "qty_mt": qty, "rate": float(s.rate), "services": sorted(services),
+                 "payment_mode": mode, "pay_terms": terms, "credit_days": d.credit_days},
         meta={"stock_line": str(s.id), "buyer_approved": owner})
     notify(db, [u.id for u in org_people_with(db, st.id, "deal.approve")], "deal_approval", f"Deal {d.deal_no}: bought at your shown price",
            f"{_name(p.user.org)} bought {qty:g} MT of {it.name}. It needs your approval.", "/stockist/deals")
@@ -106,6 +114,7 @@ def _deal_view(db: Session, d: Deal, items, brands, orgs) -> dict:
             "warehouse": snap.get("warehouse"), "qty_mt": f(d.qty_mt), "rate": f(d.rate), "breakup": breakup(db, d.rate, d.qty_mt, d.services),
             "services_removed": [k for k in (snap.get("services_offered") or {}) if k not in (d.services or {})],
             "delivery": snap.get("delivery"), "enquiry": snap.get("enquiry"), "credit_days": snap.get("credit_days"),
+            "payment_mode": d.payment_mode, "pay_terms": terms_label(d.pay_terms, d.credit_days) if d.payment_mode == "self" else "NBFC credit",
             "delivery_terms": "Stockist delivers" if (d.services or {}).get("transport") else "Ex-warehouse: you collect",
             "buyer_decision": d.buyer_decision, "stockist_decision": d.stockist_decision, "agreed_at": iso(d.agreed_at),
             "waiting_hours": hours_since(d.agreed_at), "escalated": bool(d.escalated_at), "decided_at": iso(d.decided_at)}
@@ -169,6 +178,10 @@ def reject_deal(did: uuid.UUID, body: ReasonIn, p: Principal = Depends(buyer("de
 
 # ================================================================ orders & delivery (B7)
 
+def _paid_or_sent(db: Session, oid) -> bool:
+    return db.scalar(select(func.count()).select_from(paid_or_sent_ids().subquery()).where(text("order_id = :oid")).params(oid=oid)) > 0
+
+
 def _my_order(db: Session, p: Principal, ctx: ClientCtx, oid: uuid.UUID) -> Order:
     o = db.get(Order, oid)
     if not o or o.buyer_org_id != p.user.org_id:
@@ -176,11 +189,12 @@ def _my_order(db: Session, p: Principal, ctx: ClientCtx, oid: uuid.UUID) -> Orde
     return o
 
 
-TABS = {"with_nbfc": ["waiting_nbfc", "on_hold", "confirmed"], "on_the_way": ["paid", "dispatched"], "to_accept": ["delivered"],
+TABS = {"to_pay": ["awaiting_payment"], "with_nbfc": ["waiting_nbfc", "on_hold", "confirmed"], "on_the_way": ["paid", "to_dispatch", "dispatched"],
+        "to_accept": ["delivered"],
         "done": ["accepted", "closed", "disputed", "cancelled"]}
 
 
-def _order_view(db: Session, o: Order, d: Deal, orgs, items, brands, disp, full=False) -> dict:
+def _order_view(db: Session, o: Order, d: Deal, orgs, items, brands, disp, pays, full=False) -> dict:
     sent = round(sum(float(x.qty_mt) for x in disp.get(o.id, [])), 3)
     qty = order_qty(o, d)
     out = {"id": str(o.id), "order_no": o.order_no, "deal_no": d.deal_no, "status": o.status, "stockist": _name(orgs.get(o.stockist_org_id)),
@@ -188,7 +202,10 @@ def _order_view(db: Session, o: Order, d: Deal, orgs, items, brands, disp, full=
            "brand": brand_name(brands.get(d.brand_id)), "qty_mt": qty, "dispatched_mt": sent, "value": f(o.value), "hold_reason": o.hold_reason,
            "delivery": (d.snapshot or {}).get("delivery"), "stockist_delivers": bool((d.services or {}).get("transport")),
            "created_at": iso(o.created_at), "paid_at": iso(o.paid_at), "dispatched_at": iso(o.dispatched_at), "delivered_at": iso(o.delivered_at),
-           "window_ends": iso(o.delivery_window_ends), "accepted_at": iso(o.accepted_at), "auto_accepted": o.auto_accepted}
+           "window_ends": iso(o.delivery_window_ends), "accepted_at": iso(o.accepted_at), "auto_accepted": o.auto_accepted,
+           "payment_mode": o.payment_mode, "payment": payment_info(o, pays.get(o.id, []))}
+    pi = out["payment"]
+    out["can_pay"] = bool(pi) and pi["state"] in ("due", "overdue", "later") and o.status != "cancelled"
     if full:
         out["breakup"] = breakup(db, d.rate, qty, d.services)
         out["rate"] = f(d.rate)
@@ -198,8 +215,8 @@ def _order_view(db: Session, o: Order, d: Deal, orgs, items, brands, disp, full=
         c = db.execute(select(Cancellation).where(Cancellation.order_id == o.id).order_by(Cancellation.at.desc())).scalar()
         out["cancellation"] = {"status": c.status, "requested_side": c.requested_side, "reason": c.reason, "buyer_agreed": c.buyer_agreed,
                                "stockist_agreed": c.stockist_agreed} if c else None
-        paid = db.scalar(select(func.count()).select_from(Payment).where(Payment.order_id == o.id, Payment.status.in_(["success", "pending"])))
-        out["can_cancel"] = o.status in ("waiting_nbfc", "on_hold", "confirmed") and not paid
+        paid = _paid_or_sent(db, o.id)
+        out["can_cancel"] = o.status in CANCELLABLE and not paid and not disp.get(o.id)
         out["can_reduce"] = o.status == "on_hold"
         x = db.execute(select(Dispute).where(Dispute.order_id == o.id)).scalars().all()
         out["disputes"] = [{"id": str(y.id), "dispute_no": y.dispute_no, "status": y.status, "decision": y.decision} for y in x]
@@ -212,10 +229,12 @@ def _ctx(db: Session, rows):
     ids = [o.id for o, _ in rows]
     org_ids = {o.stockist_org_id for o, _ in rows} | {o.nbfc_org_id for o, _ in rows if o.nbfc_org_id}
     orgs = {x.id: x for x in db.execute(select(Organisation).where(Organisation.id.in_(org_ids))).scalars()} if org_ids else {}
-    disp = {}
+    disp, pays = {}, {}
     for x in db.execute(select(Dispatch).where(Dispatch.order_id.in_(ids)).order_by(Dispatch.seq)).scalars() if ids else []:
         disp.setdefault(x.order_id, []).append(x)
-    return orgs, masters(db, "item"), masters(db, "manufacturer"), disp
+    for x in db.execute(select(Payment).where(Payment.order_id.in_(ids)).order_by(Payment.attempt)).scalars() if ids else []:
+        pays.setdefault(x.order_id, []).append(x)
+    return orgs, masters(db, "item"), masters(db, "manufacturer"), disp, pays
 
 
 @router.get("/orders")
@@ -223,6 +242,11 @@ def orders(tab: str = "all", p: Principal = Depends(buyer("order.view")), db: Se
     q = select(Order, Deal).join(Deal, Deal.id == Order.deal_id).where(Order.buyer_org_id == p.user.org_id)
     if tab in TABS:
         q = q.where(Order.status.in_(TABS[tab]))
+    if tab == "to_pay":  # advance orders not paid yet, plus pay-later orders now due
+        paid = paid_or_sent_ids()
+        q = select(Order, Deal).join(Deal, Deal.id == Order.deal_id).where(
+            Order.buyer_org_id == p.user.org_id, Order.payment_mode == "self", Order.status != "cancelled", Order.id.not_in(paid),
+            (Order.status == "awaiting_payment") | (Order.pay_due_at.isnot(None)))
     rows = db.execute(q.order_by(Order.created_at.desc()).limit(300)).all()
     c = _ctx(db, rows)
     return [_order_view(db, o, d, *c) for o, d in rows]
@@ -270,12 +294,12 @@ def reduce_qty(oid: uuid.UUID, body: ReduceIn, p: Principal = Depends(buyer("dea
 @router.post("/orders/{oid}/cancel")
 def cancel(oid: uuid.UUID, body: ReasonIn, p: Principal = Depends(buyer("deal.approve")), ctx: ClientCtx = Depends(client_ctx),
            db: Session = Depends(get_db)):
-    """Cancellation needs both owners and is possible only before the NBFC pays."""
+    """Cancellation needs both owners and is possible only before any payment or dispatch."""
     o = _my_order(db, p, ctx, oid)
-    if o.status not in ("waiting_nbfc", "on_hold", "confirmed"):
-        raise bad(409, "too_late", "Orders can be cancelled only before the NBFC pays.")
-    if db.scalar(select(func.count()).select_from(Payment).where(Payment.order_id == o.id, Payment.status.in_(["success", "pending"]))):
-        raise bad(409, "payment_started", "The NBFC has started paying for this order, so it can't be cancelled.")
+    if o.status not in CANCELLABLE or db.scalar(select(func.count()).select_from(Dispatch).where(Dispatch.order_id == o.id)):
+        raise bad(409, "too_late", "Orders can be cancelled only before payment and before anything is dispatched.")
+    if _paid_or_sent(db, o.id):
+        raise bad(409, "payment_started", "A payment has been made or reported for this order, so it can't be cancelled.")
     reason = need_reason(body.reason, "cancelling")
     c = db.execute(select(Cancellation).where(Cancellation.order_id == o.id, Cancellation.status == "pending")).scalar()
     result = "requested"
@@ -299,6 +323,64 @@ def cancel(oid: uuid.UUID, body: ReasonIn, p: Principal = Depends(buyer("deal.ap
     return {"result": result}
 
 
+@router.post("/orders/{oid}/paid")
+def mark_paid(oid: uuid.UUID, reference: str = Form(..., min_length=4, max_length=80), paid_on: str = Form(...),
+              proof: UploadFile | None = File(None), p: Principal = Depends(buyer("deal.approve")), ctx: ClientCtx = Depends(client_ctx),
+              db: Session = Depends(get_db)):
+    """Pay-myself orders: the Buyer owner reports paying the stockist (UTR / cheque no.). The stockist confirms it arrived."""
+    from datetime import date
+
+    o = _my_order(db, p, ctx, oid)
+    if o.payment_mode != "self":
+        raise bad(409, "nbfc_order", "The NBFC pays for this order.")
+    if o.status == "cancelled":
+        raise bad(409, "cancelled", "This order was cancelled.")
+    pays = list(db.execute(select(Payment).where(Payment.order_id == o.id).order_by(Payment.attempt)).scalars())
+    if any(x.status == "success" for x in pays):
+        raise bad(409, "already_paid", "The stockist has already confirmed this payment.")
+    if latest_pending(pays):
+        raise bad(409, "already_reported", "You already reported this payment. Waiting for the stockist to confirm it.")
+    try:
+        day = date.fromisoformat(paid_on)
+    except ValueError:
+        raise bad(422, "bad_date", "Enter the date you paid.")
+    if day > utcnow().date() or day < (o.created_at.date() - timedelta(days=30)):
+        raise bad(422, "bad_date", "The payment date can't be in the future or long before the order.")
+    ref = " ".join(reference.split()).upper()
+    stored = None
+    if proof is not None and proof.filename:
+        data = proof.file.read()
+        try:
+            key, mime, sha = storage.put(data)
+        except ValueError as e:
+            raise bad(422, "bad_file", f"{proof.filename}: {e}")
+        stored = {"key": key, "mime": mime, "sha256": sha, "name": (proof.filename or "receipt")[:120], "bytes": len(data)}
+    x = Payment(order_id=o.id, attempt=len(pays) + 1, amount=o.value, status="pending", reference=ref, source="buyer",
+                reported_by=p.user.id, proof=stored, paid_on=day, due_at=o.pay_due_at)
+    db.add(x)
+    o.buyer_paid_at = utcnow()
+    rec(db, p, ctx, "order.payment_reported", entity_type="order", entity_id=str(o.id),
+        changes={"reference": ref, "amount": float(o.value), "paid_on": paid_on}, meta={"proof": stored["sha256"] if stored else None})
+    notify(db, [u.id for u in org_people_with(db, o.stockist_org_id, "dispatch.manage")], "payment_reported",
+           f"Order {o.order_no}: buyer says ₹{float(o.value):,.0f} paid", f"Reference {ref}, paid on {day.strftime('%d %b')}. Check your bank and confirm.",
+           "/stockist/orders?tab=to_confirm")
+    db.commit()
+    return {"status": "reported", "reference": ref}
+
+
+@router.get("/orders/{oid}/payment-proof")
+def payment_proof(oid: uuid.UUID, attempt: int, p: Principal = Depends(buyer("order.view")), ctx: ClientCtx = Depends(client_ctx),
+                  db: Session = Depends(get_db)):
+    o = _my_order(db, p, ctx, oid)
+    x = db.execute(select(Payment).where(Payment.order_id == o.id, Payment.attempt == attempt)).scalar()
+    if not x or not x.proof:
+        raise bad(404, "not_found", "We couldn't find that receipt.")
+    rec(db, p, ctx, "file.download", entity_type="payment", entity_id=str(x.id), meta={"sha256": x.proof["sha256"]})
+    db.commit()
+    return Response(storage.get(x.proof["key"]), media_type=x.proof["mime"],
+                    headers={"Content-Disposition": f'inline; filename="{x.proof["name"]}"', "Cache-Control": "no-store"})
+
+
 @router.post("/orders/{oid}/received")
 def received(oid: uuid.UUID, p: Principal = Depends(buyer("delivery.respond")), ctx: ClientCtx = Depends(client_ctx), db: Session = Depends(get_db)):
     """Goods reached us. The acceptance window starts; when it ends without a dispute, delivery is accepted."""
@@ -308,6 +390,7 @@ def received(oid: uuid.UUID, p: Principal = Depends(buyer("delivery.respond")), 
     now = utcnow()
     o.status, o.delivered_at = "delivered", now
     o.delivery_window_ends = now + timedelta(hours=int(get_setting(db, "delivery_window_hours")))
+    start_due_clock(o, now)
     rec(db, p, ctx, "order.received", entity_type="order", entity_id=str(o.id), meta={"window_ends": iso(o.delivery_window_ends)})
     db.commit()
     return {"status": o.status, "window_ends": iso(o.delivery_window_ends)}
@@ -323,6 +406,7 @@ def accept_delivery(oid: uuid.UUID, p: Principal = Depends(buyer("delivery.respo
     if not o.delivered_at:
         o.delivered_at = now
     o.status, o.accepted_at = "accepted", now
+    start_due_clock(o, now)
     rec(db, p, ctx, "order.accept", entity_type="order", entity_id=str(o.id))
     notify(db, [u.id for u in org_people_with(db, o.stockist_org_id, "order.view")], "delivery_accepted",
            f"Order {o.order_no}: delivery accepted", None, "/stockist/orders?tab=done")

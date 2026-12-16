@@ -6,7 +6,7 @@ from datetime import datetime, timedelta
 
 from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, Field
-from sqlalchemy import func, or_, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session
 
 from app import jobs
@@ -18,6 +18,7 @@ from app.models_admin import (
     Cancellation, CommissionEntry, CommissionInvoice, CommissionRule, Deal, DealApproval, Dispute, DisputeMessage,
     LedgerEntry, MasterRecord, Order, Payment, Quote, Requirement,
 )
+from app.trade_common import terms_label
 from app.security import utcnow
 
 router = APIRouter(prefix="/api/v1/admin", tags=["admin: deals, orders, disputes, commission"])
@@ -171,7 +172,7 @@ def escalation_decision(deal_id: uuid.UUID, body: EscalationIn, p: Principal = D
 
 # ================================================================ orders & payments (read only)
 
-PIPELINE = ["waiting_nbfc", "on_hold", "confirmed", "paid", "dispatched", "delivered", "accepted", "disputed", "closed", "cancelled"]
+PIPELINE = ["awaiting_payment", "waiting_nbfc", "on_hold", "confirmed", "paid", "to_dispatch", "dispatched", "delivered", "accepted", "disputed", "closed", "cancelled"]
 
 
 @router.get("/orders")
@@ -185,8 +186,13 @@ def orders(status: str | None = None, view_: str | None = Query(default=None, al
         q = q.where(Order.status == status)
     if view_ == "payments":
         failed = select(Payment.order_id).where(Payment.status == "failed")
-        late = select(Payment.order_id).where(Payment.status == "pending", Payment.due_at < now)
-        q = q.where(or_(Order.id.in_(failed), Order.id.in_(late)))
+        from app.trade_common import latest_pending_ids
+
+        late = select(Payment.order_id).where(Payment.status == "pending", Payment.due_at < now, Payment.source == "nbfc",
+                                              Payment.order_id.in_(latest_pending_ids()))
+        received = select(Payment.order_id).where(Payment.status == "success")
+        overdue_self = and_(Order.payment_mode == "self", Order.pay_due_at < now, Order.status != "cancelled", Order.id.not_in(received))
+        q = q.where(or_(Order.id.in_(failed), Order.id.in_(late), overdue_self))
     if view_ == "cancellations":
         q = q.where(Order.id.in_(select(Cancellation.order_id)))
     rows = []
@@ -195,7 +201,9 @@ def orders(status: str | None = None, view_: str | None = Query(default=None, al
         last = pays[-1] if pays else None
         rows.append({"id": str(o.id), "order_no": o.order_no, "stockist": orgs[o.stockist_org_id], "buyer": orgs[o.buyer_org_id],
                      "nbfc": orgs.get(o.nbfc_org_id), "value": jsonable(o.value), "status": o.status,
-                     "created_at": jsonable(o.created_at), "hold_reason": o.hold_reason,
+                     "created_at": jsonable(o.created_at), "hold_reason": o.hold_reason, "payment_mode": o.payment_mode,
+                     "pay_terms": terms_label(o.pay_terms, o.credit_days) if o.payment_mode == "self" else "NBFC credit",
+                     "pay_due_at": jsonable(o.pay_due_at),
                      "payment": {"status": last.status, "attempts": len(pays),
                                  "late": bool(last.status == "pending" and last.due_at and last.due_at < now)} if last else None})
     return {"pipeline": [{"status": s, "count": counts.get(s, 0)} for s in PIPELINE], "rows": rows}
@@ -212,18 +220,23 @@ def order_detail(order_id: uuid.UUID, p: Principal = Depends(view("orders")), db
     ledger = db.execute(select(LedgerEntry).where(LedgerEntry.order_id == o.id).order_by(LedgerEntry.at)).scalars().all()
     cancels = db.execute(select(Cancellation).where(Cancellation.order_id == o.id)).scalars().all()
     disputes = db.execute(select(Dispute).where(Dispute.order_id == o.id)).scalars().all()
-    timeline = [(k, getattr(o, f)) for k, f in (("Created", "created_at"), ("Confirmed by NBFC", "confirmed_at"), ("Paid", "paid_at"),
+    timeline = [(k, getattr(o, f)) for k, f in (("Created", "created_at"),
+                                                 ("Confirmed by NBFC" if o.payment_mode == "nbfc" else "Approved", "confirmed_at"),
+                                                 ("Buyer reported paying", "buyer_paid_at"), ("Paid", "paid_at"),
                                                  ("Dispatched", "dispatched_at"), ("Delivered", "delivered_at"),
                                                  ("Accepted", "accepted_at"), ("Closed", "closed_at")) if getattr(o, f)]
     return {"id": str(o.id), "order_no": o.order_no, "status": o.status, "value": jsonable(o.value),
             "stockist": orgs[o.stockist_org_id], "buyer": orgs[o.buyer_org_id], "nbfc": orgs.get(o.nbfc_org_id),
             "hold_reason": o.hold_reason, "dispatch": o.dispatch, "auto_accepted": o.auto_accepted,
-            "delivery_window_ends": jsonable(o.delivery_window_ends),
+            "delivery_window_ends": jsonable(o.delivery_window_ends), "payment_mode": o.payment_mode,
+            "pay_terms": terms_label(o.pay_terms, o.credit_days) if o.payment_mode == "self" else "NBFC credit",
+            "pay_due_at": jsonable(o.pay_due_at),
             "deal": {"deal_no": d.deal_no, "item": items.get(d.item_id), "qty_mt": jsonable(d.qty_mt), "rate": jsonable(d.rate),
                      "snapshot": d.snapshot},
             "timeline": [{"label": k, "at": jsonable(v)} for k, v in timeline],
             "payments": [{"attempt": x.attempt, "amount": jsonable(x.amount), "status": x.status, "reference": x.reference,
-                          "error": x.error, "due_at": jsonable(x.due_at), "at": jsonable(x.at)} for x in pays],
+                          "error": x.error, "due_at": jsonable(x.due_at), "at": jsonable(x.at),
+                          "source": x.source, "paid_on": jsonable(x.paid_on)} for x in pays],
             "ledger": [{"entry": x.entry, "org": orgs.get(x.org_id), "direction": x.direction, "amount": jsonable(x.amount),
                         "note": x.note, "at": jsonable(x.at)} for x in ledger],
             "cancellations": [{"requested_side": c.requested_side, "reason": c.reason, "stockist_agreed": c.stockist_agreed,

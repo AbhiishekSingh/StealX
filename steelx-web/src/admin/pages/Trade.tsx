@@ -116,7 +116,7 @@ export function Orders() {
       <State loading={o.loading && !o.data} error={o.error}>
         <Table rows={o.data?.rows ?? []} onRow={(r) => setOpen(r.id)} empty="No orders here." cols={[
           { key: "no", label: "Order", render: (r) => r.order_no }, { key: "parties", label: "Stockist / buyer", render: (r) => <>{r.stockist}<small>{r.buyer}</small></> },
-          { key: "nbfc", label: "NBFC", render: (r) => r.nbfc ?? "—" }, { key: "value", label: "Value", num: true, render: (r) => inr(r.value) },
+          { key: "nbfc", label: "Paid by", render: (r) => r.payment_mode === "self" ? <>Buyer directly<small>{r.pay_terms}</small></> : r.nbfc ?? "—" }, { key: "value", label: "Value", num: true, render: (r) => inr(r.value) },
           { key: "status", label: "Status", render: (r) => <>{<Badge v={r.status} />}{r.hold_reason && <small>{r.hold_reason}</small>}</> },
           { key: "pay", label: "Payment", render: (r) => r.payment ? <>{r.payment.late ? <Badge v="failed" text="Late" /> : <Badge v={r.payment.status} />}<small>{r.payment.attempts} attempt(s)</small></> : <span className="muted">—</span> },
           { key: "at", label: "Created", num: true, render: (r) => when(r.created_at) },
@@ -125,12 +125,13 @@ export function Orders() {
       <Drawer open={!!open} title={ord?.order_no ?? "Order"} sub={ord ? <><Badge v={ord.status} /> {ord.stockist} → {ord.buyer}</> : null} onClose={() => setOpen(null)} wide>
         {ord && (
           <>
-            <KV items={[["Value", inr(ord.value)], ["NBFC", ord.nbfc], ["Deal", ord.deal.deal_no], ["Item", `${ord.deal.item}, ${num(ord.deal.qty_mt)} MT`],
+            <KV items={[["Value", inr(ord.value)], ["Paid by", ord.payment_mode === "self" ? `Buyer directly · ${ord.pay_terms}` : `NBFC: ${ord.nbfc ?? "—"}`],
+              ...(ord.payment_mode === "self" ? [["Payment due", ord.pay_due_at ? when(ord.pay_due_at) : "—"] as [string, any]] : []), ["Deal", ord.deal.deal_no], ["Item", `${ord.deal.item}, ${num(ord.deal.qty_mt)} MT`],
               ["Hold reason", ord.hold_reason], ["Delivery window ends", when(ord.delivery_window_ends)], ["Auto-accepted", ord.auto_accepted ? "Yes" : "No"]]} />
             <h4>Timeline</h4>
             <ul className="feed">{ord.timeline.map((t: Row) => <li key={t.label}><span>{t.label}</span><small>{when(t.at)}</small></li>)}</ul>
             {ord.dispatch && <><h4>Dispatch</h4><KV items={[["Vehicle", ord.dispatch.vehicle], ["LR number", ord.dispatch.lr_no], ["Quantity", `${num(ord.dispatch.qty_mt)} MT`], ["Loading photos", ord.dispatch.photos], ["Weighbridge slip", ord.dispatch.weighbridge_slip ? "Uploaded" : "—"]]} /></>}
-            <h4>NBFC payments and retries</h4>
+            <h4>{ord.payment_mode === "self" ? "Payments (reported by buyer / confirmed by stockist)" : "NBFC payments and retries"}</h4>
             <Table rows={ord.payments} empty="No payment attempts yet." cols={[
               { key: "attempt", label: "Attempt", num: true }, { key: "amount", label: "Amount", num: true, render: (p) => inr(p.amount) },
               { key: "status", label: "Status", render: (p) => <Badge v={p.status} /> }, { key: "ref", label: "Reference / error", render: (p) => p.reference ?? p.error ?? "—" },

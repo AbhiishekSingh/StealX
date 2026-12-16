@@ -43,21 +43,158 @@ def release(db: Session, d: Deal, qty: float | None = None) -> None:
     d.held_mt = float(d.held_mt) - q
 
 
+PAY_TERMS = ("advance", "on_delivery", "credit")
+
+
+def latest_pending_ids():
+    """Orders whose latest payment row is 'pending' (reported, not yet confirmed or rejected). Payments are append-only:
+    a confirmation or rejection is a newer row for the same order."""
+    from sqlalchemy import exists
+    from sqlalchemy.orm import aliased
+
+    from app.models_admin import Payment
+
+    later = aliased(Payment)
+    return select(Payment.order_id).where(Payment.status == "pending", ~exists().where(later.order_id == Payment.order_id,
+                                                                                        later.attempt > Payment.attempt))
+
+
+def received_ids():
+    from app.models_admin import Payment
+
+    return select(Payment.order_id).where(Payment.status == "success")
+
+
+def paid_or_sent_ids():
+    return received_ids().union(latest_pending_ids())
+
+
+def latest_pending(pays: list):
+    return pays[-1] if pays and pays[-1].status == "pending" else None
+CANCELLABLE = ("waiting_nbfc", "on_hold", "confirmed", "awaiting_payment", "to_dispatch")
+
+
+def terms_label(terms: str | None, days: int | None = None) -> str | None:
+    if terms == "advance":
+        return "Full payment before dispatch"
+    if terms == "on_delivery":
+        return "Pay on delivery"
+    if terms == "credit":
+        return f"Credit: pay within {days or 0} days of dispatch"
+    return None
+
+
+def check_terms(terms: str | None, days: int | None) -> tuple[str, int | None]:
+    """Validate payment terms set by a stockist. Credit needs 1–180 days; other terms carry no days."""
+    from app.admin_common import bad
+
+    if terms not in PAY_TERMS:
+        raise bad(422, "bad_pay_terms", "Choose the payment terms: full payment before dispatch, pay on delivery, or credit days.")
+    if terms == "credit":
+        if not days or not 1 <= int(days) <= 180:
+            raise bad(422, "bad_credit_days", "Enter credit days between 1 and 180.")
+        return terms, int(days)
+    return terms, None
+
+
+def check_payment_mode(db: Session, buyer_org: Organisation, mode: str) -> str:
+    from app.admin_common import bad
+
+    if mode not in ("self", "nbfc"):
+        raise bad(422, "bad_payment_mode", "Choose how you will pay: pay the stockist yourself, or NBFC credit.")
+    if mode == "nbfc" and not buyer_org.linked_nbfc_id:
+        raise bad(409, "no_nbfc", "Your company doesn't have NBFC credit yet. Choose Pay myself.")
+    return mode
+
+
 def both_approved(db: Session, d: Deal, now) -> Order:
-    """Both owners approved: the deal is final and the order goes to the buyer's NBFC."""
+    """Both owners approved: the deal is final. NBFC orders go to the buyer's NBFC; pay-myself orders either wait
+    for the buyer's advance payment or are ready to dispatch (pay on delivery / credit)."""
+    from datetime import timedelta
+
+    from app.admin_common import get_setting
+
     d.status, d.decided_at = "approved", now
     buyer = db.get(Organisation, d.buyer_org_id)
     bk = breakup(db, d.rate, d.qty_mt, d.services)
     o = Order(order_no=next_no("ORD"), deal_id=d.id, stockist_org_id=d.stockist_org_id, buyer_org_id=d.buyer_org_id,
-              nbfc_org_id=buyer.linked_nbfc_id, value=bk["total"], qty_mt=d.qty_mt, status="waiting_nbfc", created_at=now)
+              value=bk["total"], qty_mt=d.qty_mt, created_at=now, payment_mode=d.payment_mode or "nbfc")
+    if o.payment_mode == "self":
+        o.pay_terms, o.credit_days, o.confirmed_at = d.pay_terms or "advance", d.credit_days, now
+        if o.pay_terms == "advance":
+            o.status = "awaiting_payment"
+            o.pay_due_at = now + timedelta(days=int(get_setting(db, "self_pay_advance_days")))
+        else:
+            o.status = "to_dispatch"
+    else:
+        o.nbfc_org_id, o.status = buyer.linked_nbfc_id, "waiting_nbfc"
     db.add(o)
     db.flush()
-    for org in (d.buyer_org_id, d.stockist_org_id):
-        notify_org(db, org, "deal_approved", f"Deal {d.deal_no} approved by both owners", f"Order {o.order_no} goes to the NBFC.",
-                   channels=("in_app",), link=order_link(o.id), perm="order.view")
-    if buyer.linked_nbfc_id:
-        notify_org(db, buyer.linked_nbfc_id, "order_waiting", f"Order {o.order_no} waiting for your decision", None, channels=("in_app",))
+    terms = terms_label(o.pay_terms, o.credit_days)
+    if o.payment_mode == "self" and o.status == "awaiting_payment":
+        notify_org(db, d.buyer_org_id, "pay_now", f"Order {o.order_no}: pay ₹{float(o.value):,.0f} to the stockist",
+                   f"Deal {d.deal_no} approved by both owners. {terms}. Then mark it paid.", channels=("in_app",), link=order_link(o.id),
+                   perm="order.view")
+        notify_org(db, d.stockist_org_id, "deal_approved", f"Deal {d.deal_no} approved by both owners",
+                   f"Order {o.order_no} waits for the buyer's payment.", channels=("in_app",), link=order_link(o.id), perm="order.view")
+    elif o.payment_mode == "self":
+        notify_org(db, d.buyer_org_id, "deal_approved", f"Deal {d.deal_no} approved by both owners",
+                   f"Order {o.order_no}: {terms}.", channels=("in_app",), link=order_link(o.id), perm="order.view")
+        notify_org(db, d.stockist_org_id, "deal_approved", f"Order {o.order_no} ready to dispatch",
+                   f"Deal {d.deal_no} approved by both owners. {terms}.", channels=("in_app",), link=order_link(o.id), perm="order.view")
+    else:
+        for org in (d.buyer_org_id, d.stockist_org_id):
+            notify_org(db, org, "deal_approved", f"Deal {d.deal_no} approved by both owners", f"Order {o.order_no} goes to the NBFC.",
+                       channels=("in_app",), link=order_link(o.id), perm="order.view")
+        if buyer.linked_nbfc_id:
+            notify_org(db, buyer.linked_nbfc_id, "order_waiting", f"Order {o.order_no} waiting for your decision", None, channels=("in_app",))
     return o
+
+
+def can_dispatch_status(o: Order) -> bool:
+    """Goods may leave when the payment is confirmed (NBFC / advance) or the terms allow paying later."""
+    return (o.status == "paid" and bool(o.payment_confirmed_at)) or o.status == "to_dispatch"
+
+
+def start_due_clock(o: Order, now) -> None:
+    """Set when a pay-later order must be paid: on delivery when received, credit N days after full dispatch."""
+    from datetime import timedelta
+
+    if o.payment_mode != "self" or o.paid_at or o.pay_due_at:
+        return
+    if o.pay_terms == "on_delivery" and o.delivered_at:
+        o.pay_due_at = o.delivered_at
+    elif o.pay_terms == "credit" and o.dispatched_at:
+        o.pay_due_at = o.dispatched_at + timedelta(days=int(o.credit_days or 0))
+
+
+def payment_info(o: Order, pays: list, now=None) -> dict | None:
+    """What the screens show about a pay-myself order's payment."""
+    if o.payment_mode != "self":
+        return None
+    now = now or utcnow()
+    ok = next((x for x in pays if x.status == "success"), None)
+    pending = latest_pending(pays)
+    last_failed = pays[-1] if pays and pays[-1].status == "failed" else None
+    if ok:
+        state = "received"
+    elif pending:
+        state = "sent"
+    elif o.status == "cancelled":
+        state = "cancelled"
+    elif o.pay_due_at and o.pay_due_at < now:
+        state = "overdue"
+    elif o.pay_terms == "advance" or o.pay_due_at:
+        state = "due"
+    else:
+        state = "later"
+    def _p(x):
+        return {"amount": float(x.amount), "reference": x.reference, "paid_on": x.paid_on.isoformat() if x.paid_on else None,
+                "source": x.source, "at": x.at.isoformat(), "has_proof": bool(x.proof), "attempt": x.attempt, "error": x.error}
+    return {"terms": o.pay_terms, "credit_days": o.credit_days, "label": terms_label(o.pay_terms, o.credit_days), "state": state,
+            "due_at": o.pay_due_at.isoformat() if o.pay_due_at else None, "amount": float(o.value),
+            "received": _p(ok) if ok else None, "sent": _p(pending) if pending else None,
+            "rejected": _p(last_failed) if last_failed and not ok else None}
 
 
 def agreed_qty(db: Session, req_id) -> float:

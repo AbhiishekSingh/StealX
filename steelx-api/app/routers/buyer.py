@@ -32,7 +32,7 @@ from app.security import utcnow
 from app.stockist_common import (
     IST, SERVICES, available, brand_name, breakup, buyer_visible, f, hours_since, iso, masters, next_no, org_people_with, window,
 )
-from app.trade_common import agreed_qty, hold_stock
+from app.trade_common import agreed_qty, check_payment_mode, check_terms, hold_stock, terms_label
 
 router = APIRouter(prefix="/api/v1/buyer", tags=["buyer"])
 MAX_LINES = 30
@@ -99,9 +99,9 @@ def context(p: Principal = Depends(buyer(trading=False)), db: Session = Depends(
         ("find", "product.view"), ("post", "requirement.post"), ("negotiate", "price.negotiate"), ("buy", "deal.buy_shown"),
         ("negotiations", "negotiation.view"), ("approve", "deal.approve"), ("orders", "order.view"), ("delivery", "delivery.respond"),
         ("disputes", "dispute.respond"), ("credit", "credit.manage"), ("team", "staff.manage"),
-        ("profile", "company.view"), ("company_manage", "company.manage"), ("support", "support.raise"))}
+        ("profile", "company.view"), ("company_manage", "company.manage"), ("support", "support.raise"), ("addresses", "address.manage"))}
     return {"org": {"id": str(org.id), "name": _name(org), "status": org.status.value, "city": org.city},
-            "can": can, "verified": org.status == OrgStatus.active, "counts": _counts(db, p) if org.status == OrgStatus.active else {}}
+            "can": can, "nbfc_credit": bool(org.linked_nbfc_id), "verified": org.status == OrgStatus.active, "counts": _counts(db, p) if org.status == OrgStatus.active else {}}
 
 
 def _threads(db: Session, org, req_ids) -> dict:
@@ -142,6 +142,7 @@ def _counts(db: Session, p: Principal) -> dict:
     q = select(func.count()).select_from(Deal).where(Deal.buyer_org_id == org, Deal.status == "awaiting_approval", Deal.buyer_decision == "pending")
     out["deals"] = db.scalar(q) or 0
     out["orders"] = db.scalar(select(func.count()).select_from(Order).where(Order.buyer_org_id == org, Order.status.in_(["on_hold", "dispatched", "delivered"]))) or 0
+    out["to_pay"] = _to_pay(db, org)
     from app.models_admin import Dispute
 
     out["disputes"] = db.scalar(select(func.count()).select_from(Dispute).join(Order, Order.id == Dispute.order_id).where(
@@ -150,6 +151,15 @@ def _counts(db: Session, p: Principal) -> dict:
                                                                                Document.status.in_(["pending", "reupload"]))) or 0
     out["support"] = _support_waiting(db, org)
     return out
+
+
+def _to_pay(db: Session, org) -> int:
+    from app.trade_common import paid_or_sent_ids
+
+    paid = paid_or_sent_ids()
+    return db.scalar(select(func.count()).select_from(Order).where(
+        Order.buyer_org_id == org, Order.payment_mode == "self", Order.status != "cancelled", Order.id.not_in(paid),
+        (Order.status == "awaiting_payment") | (Order.pay_due_at.isnot(None)))) or 0
 
 
 def _support_waiting(db: Session, org) -> int:
@@ -194,6 +204,8 @@ def home(p: Principal = Depends(buyer()), db: Session = Depends(get_db)):
             acts.append(("deals", f"{c['deals']} deal{'s' if c['deals'] > 1 else ''} waiting for the Buyer owner", "/buyer/deals", False))
     rows = db.execute(select(Order.status, func.count()).where(Order.buyer_org_id == org).group_by(Order.status)).all()
     by = dict(rows)
+    if c.get("to_pay"):
+        acts.append(("pay", f"{c['to_pay']} order{'s' if c['to_pay'] > 1 else ''} to pay the stockist for", "/buyer/orders?tab=to_pay", True))
     if by.get("delivered"):
         acts.append(("accept", f"{by['delivered']} deliver{'ies' if by['delivered'] > 1 else 'y'} to accept or dispute", "/buyer/orders?tab=to_accept", True))
     if by.get("dispatched"):
@@ -251,6 +263,7 @@ def _row(db, s: StockLine, w: Warehouse, o: Organisation, items, brands, cats, s
         # the rate leaves the server only where the stockist shows it
         "rate": f(s.rate) if shown else None, "rate_updated_at": iso(s.rate_updated_at) if shown else None, "price_shown": shown,
         "services": svc.get(w.id, {}),
+        "pay_terms": o.default_pay_terms, "pay_label": terms_label(o.default_pay_terms or "advance", o.default_credit_days),
     }
 
 
@@ -589,6 +602,7 @@ def _quote_view(db: Session, q: Quote, brands, whs, base_req: Requirement) -> di
     w = whs.get(q.warehouse_id)
     return {"id": str(q.id), "side": q.side, "action": q.action, "rate": f(q.rate), "qty_mt": f(q.qty_mt), "brand": brand_name(brands.get(q.brand_id)),
             "warehouse": w.name if w else None, "city": w.city if w else None, "services": q.services, "credit_days": q.credit_days,
+            "pay_terms": q.pay_terms, "pay_label": terms_label(q.pay_terms, q.credit_days),
             "quoted_incl_gst": f(q.quoted_incl_gst), "terms": q.terms, "valid_until": iso(q.valid_until), "at": iso(q.created_at)}
 
 
@@ -660,6 +674,7 @@ class CounterIn(BaseModel):
     rate: float = Field(gt=0, le=500000)
     qty_mt: float | None = Field(default=None, gt=0, le=100000)
     credit_days: int | None = Field(default=None, ge=0, le=180)
+    pay_terms: str | None = None
     terms: str | None = Field(default=None, max_length=255)
 
 
@@ -674,13 +689,14 @@ def counter(rid: uuid.UUID, body: CounterIn, p: Principal = Depends(buyer("price
     qty = body.qty_mt or float(q.qty_mt)
     if qty > remaining:
         raise bad(422, "qty_over", f"You can ask for up to {remaining:g} MT (the rest is already agreed).")
-    c = Quote(requirement_id=r.id, stockist_org_id=q.stockist_org_id, buyer_org_id=r.buyer_org_id, side="buyer", action="counter",
+    pt, days = check_terms(body.pay_terms, body.credit_days) if body.pay_terms else (q.pay_terms, body.credit_days if body.credit_days is not None else q.credit_days)
+    c = Quote(requirement_id=r.id, stockist_org_id=q.stockist_org_id, buyer_org_id=r.buyer_org_id, side="buyer", action="counter", pay_terms=pt,
               rate=round(body.rate, 2), qty_mt=qty, warehouse_id=q.warehouse_id, brand_id=q.brand_id, stock_line_id=q.stock_line_id,
-              credit_days=body.credit_days, terms=(body.terms or "").strip() or None, created_by=p.user.id)
+              credit_days=days, terms=(body.terms or "").strip() or None, created_by=p.user.id)
     db.add(c)
     db.flush()
     rec(db, p, ctx, "quote.counter", entity_type="requirement", entity_id=str(r.id),
-        changes={"rate": [float(q.rate), body.rate], "qty_mt": [float(q.qty_mt), qty], "credit_days": body.credit_days})
+        changes={"rate": [float(q.rate), body.rate], "qty_mt": [float(q.qty_mt), qty], "credit_days": days, "pay_terms": pt})
     item = (r.spec or {}).get("item")
     notify(db, [u.id for u in org_people_with(db, q.stockist_org_id, "price.negotiate")], "counter_offer",
            f"Counter-offer from {_name(p.user.org)} for {item}", f"₹{body.rate:,.0f}/MT + GST, {qty:g} MT. {_label(r)}.",
@@ -692,6 +708,7 @@ def counter(rid: uuid.UUID, body: CounterIn, p: Principal = Depends(buyer("price
 class AcceptIn(BaseModel):
     quote_id: uuid.UUID
     keep_services: list[str] = []
+    payment_mode: str = "self"
 
 
 @router.post("/items/{rid}/accept")
@@ -716,9 +733,12 @@ def accept(rid: uuid.UUID, body: AcceptIn, p: Principal = Depends(buyer("price.n
     line_id = q.stock_line_id
     if not line_id and q.warehouse_id and q.brand_id:
         line_id = db.scalar(select(StockLine.id).where(StockLine.warehouse_id == q.warehouse_id, StockLine.item_id == r.item_id, StockLine.brand_id == q.brand_id))
+    st = db.get(Organisation, q.stockist_org_id)
+    mode = check_payment_mode(db, p.user.org, body.payment_mode)
+    terms = (q.pay_terms or st.default_pay_terms or "advance") if mode == "self" else None
+    days = (q.credit_days if q.pay_terms == "credit" else st.default_credit_days) if terms == "credit" else None
     hold_stock(db, line_id, float(q.qty_mt))
     now = utcnow()
-    st = db.get(Organisation, q.stockist_org_id)
     w = db.get(Warehouse, q.warehouse_id) if q.warehouse_id else None
     owner = p.perms.has("deal.approve")
     d = Deal(deal_no=next_no("DEAL"), requirement_id=r.id, stockist_org_id=q.stockist_org_id, buyer_org_id=r.buyer_org_id, item_id=r.item_id,
@@ -728,7 +748,7 @@ def accept(rid: uuid.UUID, body: AcceptIn, p: Principal = Depends(buyer("price.n
                        "warehouse": w.name if w else None, "delivery": r.address or f"{r.city}, {r.state}", "enquiry": _label(r),
                        "services_offered": offered, "credit_days": q.credit_days},
              agreed_at=now, warehouse_id=q.warehouse_id, brand_id=q.brand_id, stock_line_id=line_id, held_mt=float(q.qty_mt) if line_id else 0,
-             services=kept, buyer_decision="approved" if owner else "pending")
+             services=kept, buyer_decision="approved" if owner else "pending", payment_mode=mode, pay_terms=terms, credit_days=days)
     db.add(d)
     db.flush()
     db.add(Quote(requirement_id=r.id, stockist_org_id=q.stockist_org_id, buyer_org_id=r.buyer_org_id, side="buyer", action="accept",
@@ -741,7 +761,8 @@ def accept(rid: uuid.UUID, body: AcceptIn, p: Principal = Depends(buyer("price.n
         r.status = "converted"
     removed = [k for k in offered if k not in kept and offered[k].get("mode") in ("free", "per_mt")]
     rec(db, p, ctx, "quote.accept", entity_type="deal", entity_id=str(d.id),
-        changes={"deal_no": d.deal_no, "rate": float(q.rate), "qty_mt": float(q.qty_mt), "services_kept": sorted(kept), "services_removed": removed},
+        changes={"deal_no": d.deal_no, "rate": float(q.rate), "qty_mt": float(q.qty_mt), "services_kept": sorted(kept), "services_removed": removed,
+                 "payment_mode": mode, "pay_terms": terms, "credit_days": days},
         meta={"enquiry": _label(r), "buyer_approved": owner})
     notify(db, [u.id for u in org_people_with(db, q.stockist_org_id, "deal.approve")], "deal_approval",
            f"Deal {d.deal_no} waiting for your approval", f"{_name(p.user.org)} accepted your offer for {(r.spec or {}).get('item')}.", "/stockist/deals")

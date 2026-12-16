@@ -247,7 +247,7 @@ def test_pm_accepts_owner_approves_then_stockist_creates_order(pm, owner):
     with SessionLocal() as db:
         q = db.get(Quote, offer["offer"]["id"])
         held0 = float(db.get(StockLine, q.stock_line_id).held_mt)
-    res = post(pm, f"/api/v1/buyer/items/{r.id}/accept", {"quote_id": offer["offer"]["id"], "keep_services": ["transport"]})
+    res = post(pm, f"/api/v1/buyer/items/{r.id}/accept", {"quote_id": offer["offer"]["id"], "keep_services": ["transport"], "payment_mode": "nbfc"})
     assert res.status_code == 200, res.text
     j = res.json()
     assert j["buyer_approved"] is False and [s["service"] for s in j["breakup"]["services"]] == ["transport"]
@@ -316,7 +316,7 @@ def _shown_row(c, **kw):
 
 def test_buy_at_shown_price(pm, owner):
     row = _shown_row(pm)
-    body = {"stock_line_id": row["stock_line_id"], "qty_mt": row["available_mt"] + 1, "delivery_warehouse_id": str(addr().id)}
+    body = {"stock_line_id": row["stock_line_id"], "qty_mt": row["available_mt"] + 1, "delivery_warehouse_id": str(addr().id), "payment_mode": "nbfc"}
     assert post(pm, "/api/v1/buyer/buy", body).json()["detail"]["code"] == "not_enough_stock"
     hidden = next(r for r in pm.get("/api/v1/buyer/find").json()["rows"] if not r["price_shown"])
     assert post(pm, "/api/v1/buyer/buy", {**body, "stock_line_id": hidden["stock_line_id"], "qty_mt": 1}).json()["detail"]["code"] == "not_for_sale"

@@ -50,6 +50,7 @@ import Find from "./buyer/pages/Find";
 import BEnquiries, { EnquiryPage as BEnquiryPage, ItemPage } from "./buyer/pages/Enquiries";
 import { Deals as BDeals, Orders as BOrders, Disputes as BDisputes } from "./buyer/pages/Trade";
 import { Credit, Team as BTeam } from "./buyer/pages/Company";
+import Addresses from "./buyer/pages/Addresses";
 import { Activity, Profile, Support as CompanySupport } from "./pages/company/CompanyPages";
 import SupportTickets from "./admin/pages/SupportTickets";
 
@@ -102,7 +103,7 @@ function BuyerOnly({ children }: { children: ReactNode }) {
 const BUYER_ROUTES: [string, ReactNode][] = [
   ["", <BuyerHome />], ["find", <Find />], ["enquiries", <BEnquiries />], ["enquiries/:id", <BEnquiryPage />], ["items/:rid", <ItemPage />],
   ["deals", <BDeals />], ["orders", <BOrders />], ["disputes", <BDisputes />], ["credit", <Credit />], ["team", <BTeam />],
-  ["profile", <Profile base="/buyer" />], ["activity", <Activity />], ["support", <CompanySupport base="/buyer" />],
+  ["addresses", <Addresses />], ["profile", <Profile base="/buyer" />], ["activity", <Activity />], ["support", <CompanySupport base="/buyer" />],
 ];
 
 function GuestOnly({ children }: { children: ReactNode }) {

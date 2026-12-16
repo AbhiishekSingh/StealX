@@ -26,6 +26,7 @@ from app.models_admin import (
 )
 from app.models import OrgStatus, OrgType, Organisation
 from app.security import utcnow
+from app.trade_common import start_due_clock
 
 IST = ZoneInfo("Asia/Kolkata")
 
@@ -84,6 +85,7 @@ def delivery_auto_accept(db: Session) -> dict:
     n = 0
     for o in db.execute(select(Order).where(Order.status == "delivered", Order.delivery_window_ends < now)).scalars():
         o.status, o.accepted_at, o.auto_accepted = "accepted", now, True
+        start_due_clock(o, now)
         for org in (o.buyer_org_id, o.stockist_org_id):
             notify_org(db, org, "delivery_auto_accepted", f"Order {o.order_no}: delivery accepted automatically",
                        "The acceptance window ended without a dispute.", channels=("in_app",), link=order_link(o.id), perm="order.view")
@@ -207,6 +209,40 @@ def commission_accrue(db: Session) -> dict:
     return {"earned": earned, "reversed": reversed_}
 
 
+def self_payments(db: Session) -> dict:
+    """Pay-myself orders: cancel advance orders the buyer never paid (stock goes back), and tell both sides once
+    when a pay-later order passes its due date unpaid."""
+    from app.trade_common import release, terms_label
+
+    now = utcnow()
+    cancelled = reminded = 0
+    from app.trade_common import paid_or_sent_ids, received_ids
+
+    reported = paid_or_sent_ids()
+    for o in db.execute(select(Order).where(Order.payment_mode == "self", Order.status == "awaiting_payment", Order.pay_due_at < now,
+                                            Order.id.not_in(reported)).with_for_update(skip_locked=True)).scalars():
+        o.status = "cancelled"
+        release(db, db.get(Deal, o.deal_id))
+        audit.record(db, "order.auto_cancel_unpaid", actor_type=ActorType.system_job, entity_type="order", entity_id=str(o.id),
+                     meta={"order_no": o.order_no, "due_at": o.pay_due_at.isoformat()})
+        for org in (o.buyer_org_id, o.stockist_org_id):
+            notify_org(db, org, "order_cancelled", f"Order {o.order_no} cancelled: not paid in time",
+                       "The advance payment wasn't reported by the deadline, so the held stock was released.", channels=("in_app",),
+                       link=order_link(o.id), perm="order.view")
+        cancelled += 1
+    received = received_ids()
+    for o in db.execute(select(Order).where(Order.payment_mode == "self", Order.pay_terms != "advance", Order.status != "cancelled",
+                                            Order.pay_due_at < now, Order.pay_reminded_at.is_(None), Order.id.not_in(received))).scalars():
+        o.pay_reminded_at = now
+        notify_org(db, o.buyer_org_id, "payment_overdue", f"Order {o.order_no}: payment of ₹{float(o.value):,.0f} is due",
+                   f"{terms_label(o.pay_terms, o.credit_days)}. Pay the stockist and mark it paid.", channels=("in_app",),
+                   link=order_link(o.id), perm="deal.approve")
+        notify_org(db, o.stockist_org_id, "payment_overdue", f"Order {o.order_no}: buyer's payment is due", None, channels=("in_app",),
+                   link=order_link(o.id), perm="dispatch.manage")
+        reminded += 1
+    return {"cancelled_unpaid": cancelled, "overdue_reminders": reminded}
+
+
 JOBS = {
     "stock_cutoff": ("Daily stock cutoff", stock_cutoff),
     "stock_reminder": ("Stock-update reminder before the cutoff", stock_reminder),
@@ -214,6 +250,7 @@ JOBS = {
     "approver_reminders": ("Approver reminders and escalation", approver_reminders),
     "delivery_window_reminder": ("Delivery window ending reminder", delivery_window_reminder),
     "delivery_auto_accept": ("Delivery auto-accept", delivery_auto_accept),
+    "self_payments": ("Pay-myself orders: unpaid cancel and due reminders", self_payments),
     "doc_expiry": ("Document expiry reminders", doc_expiry),
     "commission_accrue": ("Commission accrual", commission_accrue),
 }
@@ -221,7 +258,7 @@ JOBS = {
 # How often each job runs on its own: minutes between runs, or a daily "HH:MM" (India time).
 SCHEDULE: dict[str, int | str] = {
     "stock_cutoff": 15, "stock_reminder": 15, "quote_expiry": 15, "approver_reminders": 60,
-    "delivery_window_reminder": 30, "delivery_auto_accept": 15, "doc_expiry": "06:30", "commission_accrue": 60,
+    "delivery_window_reminder": 30, "delivery_auto_accept": 15, "self_payments": 30, "doc_expiry": "06:30", "commission_accrue": 60,
 }
 LOCK_KEY = 71300001  # PostgreSQL advisory lock: one --due pass at a time
 

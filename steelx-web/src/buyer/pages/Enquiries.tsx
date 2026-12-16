@@ -8,6 +8,8 @@ import {
 } from "../../admin/kit";
 import { api, ApiError } from "../../lib/api";
 import { useBuyer } from "../BuyerShell";
+import { PayModePicker } from "../../components/Payment";
+import { DeliverTo } from "./Addresses";
 import { canPieces, missing, toMt } from "../../lib/itemSpec";
 import { Group, SERVICES, SVC_LABEL, plusDays, today, useMasters, type Item, type Masters } from "./common";
 
@@ -255,12 +257,8 @@ function Cart({ draft, onSubmitted }: { draft?: Enq; onSubmitted?: () => void })
           {headOpen ? (
             <Card title="Delivery" pad actions={addr && <Btn size="xs" tone="ghost" onClick={() => setHeadOpen(false)}>Done</Btn>}>
               <div className="grid3">
-                <Field label="Deliver to">
-                  <select className="aselect" value={f.delivery_warehouse_id} onChange={(e) => setF({ ...f, delivery_warehouse_id: e.target.value })}>
-                    <option value="">Choose a delivery address</option>
-                    {m.data.addresses.map((a) => <option key={a.id} value={a.id}>{a.name}, {a.city}</option>)}
-                  </select>
-                </Field>
+                <DeliverTo addresses={m.data.addresses} value={f.delivery_warehouse_id} onAdded={() => void m.reload()}
+                  onChange={(v) => setF({ ...f, delivery_warehouse_id: v })} />
                 <Field label="Needed by"><input className="ainput" type="date" min={today()} value={f.required_by} onChange={(e) => setF({ ...f, required_by: e.target.value })} /></Field>
                 <Field label="Collect quotes for" hint={tooLong ? "Must end before the needed-by date." : `Until ${openEnds.toLocaleString("en-IN", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })}`}>
                   <select className="aselect" value={f.open_hours} onChange={(e) => setF({ ...f, open_hours: Number(e.target.value) })}>
@@ -507,7 +505,7 @@ function QuoteCard({ t, x, lowest, onCounter, onAccept, onDecline }: { t: Thread
         <Note>You countered {inr(mine.rate)}/MT for {num(mine.qty_mt, 1)} MT{mine.credit_days ? `, ${mine.credit_days} credit days` : ""} on {when(mine.at)}. Waiting for their reply.</Note>
       )}
       {o && <div className="kv-inline">
-        <span><small>Credit days</small>{o.credit_days ?? "—"}</span>
+        <span><small>Payment</small>{o.pay_label ?? (o.credit_days ? `${o.credit_days} credit days` : "—")}</span>
         <span><small>Valid until</small>{when(o.valid_until)}</span>
         {o.quoted_incl_gst !== null && <span><small>They said incl. GST</small>{inr(o.quoted_incl_gst)}</span>}
         {o.terms && <span><small>Terms</small>{o.terms}</span>}
@@ -580,6 +578,7 @@ function AcceptModal({ t, x, onClose, onDone }: { t: Thread; x: any; onClose: ()
   const o = t.offer;
   const offered = Object.entries(t.services ?? {}).filter(([, s]: any) => ["free", "per_mt"].includes(s.mode)).map(([k]) => k);
   const [keep, setKeep] = useState<string[]>(offered.filter((k) => x.services_wanted.includes(k) || t.services![k].mode === "free"));
+  const [mode, setMode] = useState<"self" | "nbfc">("self");
   const qty = Math.min(o.qty_mt, x.remaining_mt);
   const metal = o.rate * qty;
   const svc = keep.map((k) => ({ k, amt: t.services![k].mode === "per_mt" ? t.services![k].rate * qty : 0 }));
@@ -605,11 +604,12 @@ function AcceptModal({ t, x, onClose, onDone }: { t: Thread; x: any; onClose: ()
           <div><span>GST {x.gst_pct}%</span><b>{inr(gst)}</b></div>
           <div className="total"><span>Total</span><b>{inr(taxable + gst)}</b></div>
         </div>
+        <PayModePicker value={mode} onChange={setMode} nbfc={!!ctx?.nbfc_credit} terms={o.pay_label} />
         <Note>{ctx?.can.approve ? "Accepting is your approval as Buyer owner. The stockist owner approves next; the stock is held for you meanwhile." : "Your Buyer owner must approve this deal next, then the stockist owner. The stock is held for you meanwhile."}</Note>
         <div className="modal-actions">
           <button className="btn btn-quiet sm" onClick={onClose}>Cancel</button>
           <Btn tone="primary" onClick={async () => {
-            const r = await act<{ deal_no: string; buyer_approved: boolean }>("POST", `/api/v1/buyer/items/${x.id}/accept`, { quote_id: o.id, keep_services: keep }, "");
+            const r = await act<{ deal_no: string; buyer_approved: boolean }>("POST", `/api/v1/buyer/items/${x.id}/accept`, { quote_id: o.id, keep_services: keep, payment_mode: mode }, "");
             if (r) { toast(`Deal ${r.deal_no} created.${r.buyer_approved ? " Waiting for the stockist owner." : " Waiting for your Buyer owner."}`); onDone(); }
           }}>Accept and create deal</Btn>
         </div>

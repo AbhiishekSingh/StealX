@@ -160,6 +160,8 @@ class Organisation(Base):
     main_category: Mapped[str | None] = mapped_column(String(80))
     min_order_qty: Mapped[float | None] = mapped_column(Numeric(12, 3))
     linked_nbfc_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("organisations.id"))
+    default_pay_terms: Mapped[str] = mapped_column(String(12), default="advance", server_default="advance")  # stockist: for Buy at shown price
+    default_credit_days: Mapped[int | None] = mapped_column(Integer)
     rbi_reg_no: Mapped[str | None] = mapped_column(String(40))
     nbfc_category: Mapped[str | None] = mapped_column(String(60))
     status_reason: Mapped[str | None] = mapped_column(String(255))

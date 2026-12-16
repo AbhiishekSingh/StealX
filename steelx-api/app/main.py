@@ -6,7 +6,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from app.config import get_settings
-from app.routers import admin_access, admin_config, admin_market, admin_onboarding, admin_ops, admin_trade, auth, buyer, buyer_trade, company, me, signup, stockist, stockist_trade
+from app.routers import admin_access, admin_config, admin_market, admin_onboarding, admin_ops, admin_trade, auth, buyer, buyer_addresses, buyer_trade, company, me, signup, stockist, stockist_trade
 
 logging.basicConfig(level=logging.INFO)
 
@@ -53,7 +53,7 @@ def create_app() -> FastAPI:
     app.include_router(auth.router)
     app.include_router(me.router)
     for r in (admin_onboarding.router, admin_access.router, admin_config.router, admin_market.router,
-              admin_trade.router, admin_ops.router, admin_ops.public, stockist.router, stockist_trade.router, buyer.router, buyer_trade.router, company.router, company.admin, signup.router):
+              admin_trade.router, admin_ops.router, admin_ops.public, stockist.router, stockist_trade.router, buyer.router, buyer_addresses.router, buyer_trade.router, company.router, company.admin, signup.router):
         app.include_router(r)
     if s.dev_tools:
         from app.routers import dev

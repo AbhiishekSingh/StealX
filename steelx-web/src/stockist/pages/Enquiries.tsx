@@ -6,6 +6,7 @@ import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
 import { Badge, Btn, Card, Empty, Field, KV, Note, Page, State, Table, Tabs, Toggle, act, ago, day, hours, inr, label, num, useLoad, when } from "../../admin/kit";
 import { useStockist } from "../StockistShell";
 import { svcText } from "./Warehouses";
+import { PayTerms, TermsPicker } from "../../components/Payment";
 
 type Req = {
   id: string; label: string; kind: string; buyer: string; item: string; spec: Record<string, string>; qty_mt: number; city: string; state: string;
@@ -100,6 +101,7 @@ export function EnquiryPage() {
                               <b>{inr(t.rate)}/MT</b> + GST · {num(t.qty_mt, 1)} MT{t.brand ? ` · ${t.brand}` : ""}
                               {t.quoted_incl_gst && <small>Quoted {inr(t.quoted_incl_gst)} incl. GST</small>}
                               {t.services && Object.keys(t.services).length > 0 && <small>{Object.entries(t.services).map(([k, v]: any) => `${SVC_LABEL[k]}: ${svcText(v)}`).join(" · ")}</small>}
+                              {(t.pay_label || t.credit_days) && <small>Payment: {t.pay_label ?? `${t.credit_days} credit days`}</small>}
                               {t.valid_until && <small>Valid until {when(t.valid_until)}</small>}
                             </>
                           )}
@@ -130,6 +132,9 @@ function QuoteForm({ x, brands, onDone }: { x: Detail; brands: { id: string; nam
   const [f, setF] = useState({ warehouse_id: keep ? lastOwn.warehouse_id : x.warehouses[0]?.id ?? "", brand_id: keep ? lastOwn.brand_id ?? "" : "", rate: counter ? String(last?.rate ?? "") : "", incl: false,
     qty_mt: String(counter ? last?.qty_mt ?? x.qty_mt : x.qty_mt), valid_hours: String(x.quote_validity_hours), terms: "" });
   const [svc, setSvc] = useState<Record<string, { mode: string; rate: number | null }>>({});
+  const { ctx } = useStockist();
+  const lastTerms = counter && lastOwn?.pay_terms ? { t: lastOwn.pay_terms as PayTerms, d: lastOwn.credit_days ?? null } : null;
+  const [pt, setPt] = useState<{ t: PayTerms; d: number | null }>(lastTerms ?? { t: ctx?.pay_terms?.terms ?? "advance", d: ctx?.pay_terms?.credit_days ?? null });
   const whObj = x.warehouses.find((w) => w.id === f.warehouse_id);
   useEffect(() => { // pre-fill services the buyer asked for from the warehouse's defaults
     if (!whObj) return;
@@ -151,7 +156,8 @@ function QuoteForm({ x, brands, onDone }: { x: Detail; brands: { id: string; nam
   const qty = Number(f.qty_mt);
   const svcAmt = Object.values(counter && firstOwn?.services ? firstOwn.services : svc).reduce((a: number, s: any) => a + (s.mode === "per_mt" ? (s.rate ?? 0) * qty : 0), 0);
   const taxable = base * qty + svcAmt;
-  const ok = f.warehouse_id && f.brand_id && allowed(f.brand_id) && base > 0 && qty > 0 && qty <= x.qty_mt;
+  const ok = f.warehouse_id && f.brand_id && allowed(f.brand_id) && base > 0 && qty > 0 && qty <= x.qty_mt
+    && (pt.t !== "credit" || (!!pt.d && pt.d >= 1 && pt.d <= 180));
   const linesHere = x.offer_from.filter((l) => l.status !== "sold_out");
   return (
     <Card title={counter ? "Counter-offer" : "Send quote"}>
@@ -194,6 +200,7 @@ function QuoteForm({ x, brands, onDone }: { x: Detail; brands: { id: string; nam
             ))}
           </>
         )}
+        <TermsPicker terms={pt.t} days={pt.d} onChange={(t, d) => setPt({ t, d })} />
         <div className="grid2">
           <Field label="Valid for (hours)"><input className="ainput" type="number" min={1} max={720} value={f.valid_hours} onChange={(e) => setF({ ...f, valid_hours: e.target.value })} /></Field>
           <Field label="Terms (optional)"><input className="ainput" maxLength={255} value={f.terms} placeholder="e.g. Dispatch in 2 days" onChange={(e) => setF({ ...f, terms: e.target.value })} /></Field>
@@ -210,6 +217,7 @@ function QuoteForm({ x, brands, onDone }: { x: Detail; brands: { id: string; nam
           const r = await act("POST", `/api/v1/stockist/enquiries/${x.id}/quote`, {
             warehouse_id: f.warehouse_id, brand_id: f.brand_id, rate: Number(f.rate), rate_incl_gst: f.incl, qty_mt: qty,
             services: svc, valid_hours: Number(f.valid_hours) || null, terms: f.terms || null,
+            pay_terms: pt.t, credit_days: pt.t === "credit" ? pt.d : null,
           }, counter ? "Counter-offer sent to the buyer." : "Quote sent to the buyer.");
           if (r) onDone();
         }}>{counter ? "Send counter-offer" : "Send quote"}</Btn>

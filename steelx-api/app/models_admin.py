@@ -324,6 +324,7 @@ class Quote(Base):
     services: Mapped[dict | None] = mapped_column(JSONB)   # {"loading": {"mode": "per_mt", "rate": 150}, ...}
     quoted_incl_gst: Mapped[float | None] = mapped_column(Numeric(12, 2))
     credit_days: Mapped[int | None] = mapped_column(Integer)
+    pay_terms: Mapped[str | None] = mapped_column(String(12))  # advance | on_delivery | credit
 
 
 # ---------------------------------------------------------------- deals & orders
@@ -355,6 +356,9 @@ class Deal(Base):
     stock_line_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
     held_mt: Mapped[float] = mapped_column(Numeric(12, 3), default=0)
     services: Mapped[dict | None] = mapped_column(JSONB)
+    payment_mode: Mapped[str] = mapped_column(String(8), default="nbfc", server_default="nbfc")  # nbfc | self
+    pay_terms: Mapped[str | None] = mapped_column(String(12))     # self only: advance | on_delivery | credit
+    credit_days: Mapped[int | None] = mapped_column(Integer)
 
 
 class DealApproval(Base):
@@ -397,6 +401,12 @@ class Order(Base):
     payment_confirmed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     payment_confirmed_by: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
     qty_mt: Mapped[float | None] = mapped_column(Numeric(12, 3))  # current order quantity (buyer may reduce while on hold)
+    payment_mode: Mapped[str] = mapped_column(String(8), default="nbfc", server_default="nbfc")  # nbfc | self
+    pay_terms: Mapped[str | None] = mapped_column(String(12))     # self only: advance | on_delivery | credit
+    credit_days: Mapped[int | None] = mapped_column(Integer)
+    pay_due_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    pay_reminded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    buyer_paid_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))   # buyer reported paying (self)
 
 
 class Dispatch(Base):
@@ -428,6 +438,10 @@ class Payment(Base):
     error: Mapped[str | None] = mapped_column(String(255))
     due_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     at: Mapped[datetime] = _at()
+    source: Mapped[str] = mapped_column(String(10), default="nbfc", server_default="nbfc")  # nbfc | buyer | stockist (who reported it)
+    reported_by: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    proof: Mapped[dict | None] = mapped_column(JSONB)
+    paid_on: Mapped[date | None] = mapped_column(Date)
 
 
 class LedgerEntry(Base):
